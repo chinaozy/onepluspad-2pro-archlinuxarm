@@ -67,9 +67,19 @@
 
 ---
 
-## 3. 关联文档索引
+## 3. 当前已知遗留问题与待完善项
 
-- **本次对话有效修复与内核补丁文档**：[SESSION_FIXES_AND_PATCHES.md](file:///data/Projects/erhai-linux/onepluspad-2pro-archlinuxarm/docs/SESSION_FIXES_AND_PATCHES.md)
+1. **电源键熄屏后唤醒黑屏**：
+   - **现象**：点按电源按键熄屏后，再次点按电源键无法重新点亮屏幕输出，当前需通过重力传感器旋转机身改变屏幕输出方向才能触发重绘恢复。
+   - **状态**：前期尝试在内核 DPU CRTC（`dpu_crtc.c`）中增加状态激活模式提交（`mode_changed = true`）的补丁**未生效**。该问题涉及 KWin Wayland 的 DPMS 控制、面板背光控制器（`bl_power`）以及 DSI 链路底层状态机的深层协同，仍需进一步排查。
+2. **手写笔（OnePlus Stylo 2）连接稳定性**：
+   - **现象**：系统刚启动时手写笔短暂可用，但在使用一段时间后可能断开连接且无法自动重连。
+
+---
+
+## 4. 关联文档索引
+
+- **项目修复与补丁规范文档**：[SESSION_FIXES_AND_PATCHES.md](file:///data/Projects/erhai-linux/onepluspad-2pro-archlinuxarm/docs/SESSION_FIXES_AND_PATCHES.md)
 - **编译与镜像构建指南**：[BUILD.md](file:///data/Projects/erhai-linux/onepluspad-2pro-archlinuxarm/docs/BUILD.md)
 - **导出内核补丁目录**：[patches/kernel/](file:///data/Projects/erhai-linux/onepluspad-2pro-archlinuxarm/patches/kernel)
 - **导出工具补丁目录**：[patches/tools/](file:///data/Projects/erhai-linux/onepluspad-2pro-archlinuxarm/patches/tools)
