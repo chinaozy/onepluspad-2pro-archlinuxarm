@@ -2,7 +2,7 @@ post_install() {
     if [ -d /run/systemd/system ]; then
         for uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
             XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user --machine="${uid}@" daemon-reload >/dev/null 2>&1 || true
-            XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user --machine="${uid}@" restart pipewire.service wireplumber.service erhai-speaker-rotation.service >/dev/null 2>&1 || true
+            XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user --machine="${uid}@" restart erhai-speaker-rotation.service >/dev/null 2>&1 || true
         done
     fi
 }
