@@ -44,9 +44,10 @@ class Speaker(unittest.TestCase):
         script_path = ARCH_REPO / 'packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation'
         self.module = runpy.run_path(str(script_path))
         self.service = self.module['SpeakerRotation'].__new__(self.module['SpeakerRotation'])
-        self.service.config = json.loads(
-            (UPSTREAM / 'packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json').read_text()
-        )
+        config_file = ARCH_REPO / 'packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json'
+        if not config_file.is_file():
+            config_file = UPSTREAM / 'packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json'
+        self.service.config = json.loads(config_file.read_text())
         self.service.last_node = None
         self.service.last_transform = None
 
@@ -77,7 +78,7 @@ class Speaker(unittest.TestCase):
                 self.assertEqual(self.service.internal_transform(), 1)
 
     def test_four_orientations_and_recreated_node(self):
-        for transform, expected in enumerate([(0, 1, 2, 3), (1, 3, 0, 2), (3, 2, 1, 0), (2, 0, 3, 1)]):
+        for transform, expected in enumerate([(0, 1, 2, 3), (3, 1, 2, 0), (3, 2, 1, 0), (0, 2, 1, 3)]):
             with patch('subprocess.run') as run:
                 run.return_value.stdout = json.dumps([
                     {

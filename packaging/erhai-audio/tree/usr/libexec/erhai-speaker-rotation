@@ -152,13 +152,18 @@ class SpeakerRotation:
                                1.0 if source == channel else 0.0))
         dump = subprocess.run(["pw-dump"], check=True, text=True,
                               stdout=subprocess.PIPE, timeout=5)
+        if not dump.stdout.strip():
+            return
         nodes = json.loads(dump.stdout)
         target = self.config["control_node"]
-        node = next(
+        matching = [
             obj for obj in nodes
             if obj.get("type", "").endswith(":Node")
             and obj.get("info", {}).get("props", {}).get("node.name") == target
-        )
+        ]
+        if not matching:
+            return
+        node = matching[0]
         node_id = node["id"]
         identity = (node_id, node["info"]["props"]["object.serial"])
         if self.last_node == identity and self.last_transform == transform:
