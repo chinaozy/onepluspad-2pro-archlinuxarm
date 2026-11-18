@@ -1,0 +1,26 @@
+post_install() {
+    systemd-sysusers erhai-sensors.conf >/dev/null 2>&1 || true
+    systemd-tmpfiles --create erhai-sensors.conf >/dev/null 2>&1 || true
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    udevadm control --reload >/dev/null 2>&1 || true
+    systemctl unmask erhai-sensors-sleep.service >/dev/null 2>&1 || true
+    systemctl enable erhai-sensors-sleep.service >/dev/null 2>&1 || true
+    if [ ! -d /var/lib/erhai/sensors/persist/registry ]; then
+        echo "erhai-sensors: no sensor registry imported yet; run erhai-sensors-import-registry, then reboot" >&2
+    else
+        echo "erhai-sensors: takes effect at the next boot" >&2
+    fi
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    if [ -d /run/systemd/system ]; then
+        systemctl stop erhai-sensors-gate.service erhai-sensors-rpcd.service erhai-sensors-sleep.service >/dev/null 2>&1 || true
+    fi
+    systemctl disable erhai-sensors-sleep.service >/dev/null 2>&1 || true
+}

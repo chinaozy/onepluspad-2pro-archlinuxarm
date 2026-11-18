@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+ACTION!="add", GOTO="erhai_wifi_address_end"
+SUBSYSTEM!="net", GOTO="erhai_wifi_address_end"
+ENV{DEVTYPE}!="wlan", GOTO="erhai_wifi_address_end"
+ENV{ID_NET_DRIVER}!="ath12k*", GOTO="erhai_wifi_address_end"
+
+RUN+="/usr/bin/erhai-wifi-address --apply $env{INTERFACE}"
+
+LABEL="erhai_wifi_address_end"

@@ -1,0 +1,23 @@
+post_install() {
+    systemctl unmask erhai-debug.service >/dev/null 2>&1 || true
+    systemctl enable erhai-debug.service >/dev/null 2>&1 || true
+    udevadm control --reload >/dev/null 2>&1 || true
+    sysctl --system >/dev/null 2>&1 || true
+    if [ -d /run/systemd/system ]; then
+        for old in erhai-debug-http.service erhai-debug-shell.service; do
+            if systemctl is-active --quiet "$old" 2>/dev/null; then systemctl stop "$old" >/dev/null 2>&1 || true; fi
+        done
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    if [ -d /run/systemd/system ]; then
+        systemctl stop erhai-debug-ssh.service erhai-debug-dhcp.service erhai-debug.service >/dev/null 2>&1 || true
+    fi
+    systemctl disable erhai-debug.service >/dev/null 2>&1 || true
+}

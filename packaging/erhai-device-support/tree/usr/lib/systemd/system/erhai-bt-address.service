@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Give this tablet's Bluetooth controller its address
+Before=bluetooth.service
+After=local-fs.target
+ConditionPathExists=/var/lib/erhai/bt-address
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=75
+ExecStart=/usr/bin/erhai-bt-address --apply
+
+[Install]
+WantedBy=bluetooth.service

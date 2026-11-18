@@ -1,0 +1,7 @@
+post_install() {
+    depmod -a '@KERNEL_RELEASE@'
+}
+
+post_upgrade() {
+    post_install
+}

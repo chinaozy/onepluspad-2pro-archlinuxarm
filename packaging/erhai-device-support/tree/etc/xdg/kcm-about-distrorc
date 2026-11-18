@@ -1,0 +1,6 @@
+[General]
+Name=Arch Linux ARM
+Variant=OnePlus Pad 2 Pro (KDE Plasma)
+Website=https://github.com/yzddmr6/onepluspad-2pro-mainline
+UseOSReleaseVersion=true
+ExtraSoftwareData=/usr/lib/erhai/about-device-info

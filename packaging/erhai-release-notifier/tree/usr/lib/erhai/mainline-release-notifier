@@ -1,0 +1,360 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 yzddmr6
+"""Check public releases; keep an action receiver only while a notice is open."""
+import json
+import http.client
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+from gi.repository import Gio, GLib
+
+DATA = Path('/usr/share/mainline-release-notifier')
+RELEASE = Path('/usr/share/mainline-release/version')
+APP = 'mainline-release-notifier'
+BUS = 'org.freedesktop.Notifications'
+OBJECT = '/org/freedesktop/Notifications'
+PORTAL = 'org.freedesktop.portal.Desktop'
+PORTAL_OBJECT = '/org/freedesktop/portal/desktop'
+VERSION_RE = re.compile(r'^[0-9][0-9A-Za-z.+~\-]{0,127}$')
+
+
+def open_uri(bus, url, activation_token=None):
+    """Let the desktop own the browser, independently of this service."""
+    token = 'release_' + uuid.uuid4().hex
+    sender = bus.get_unique_name()[1:].replace('.', '_')
+    handle = f'{PORTAL_OBJECT}/request/{sender}/{token}'
+    options = {'handle_token': GLib.Variant('s', token)}
+    if activation_token:
+        options['activation_token'] = GLib.Variant('s', activation_token)
+    loop = GLib.MainLoop()
+    response = None
+
+    def completed(connection, sender, path, interface, name, parameters):
+        nonlocal response
+        if path == handle:
+            response = parameters.unpack()[0]
+            loop.quit()
+
+    subscription = bus.signal_subscribe(
+        PORTAL,
+        'org.freedesktop.portal.Request',
+        'Response',
+        None,
+        None,
+        Gio.DBusSignalFlags.NONE,
+        completed,
+    )
+    try:
+        try:
+            handle = bus.call_sync(
+                PORTAL,
+                PORTAL_OBJECT,
+                'org.freedesktop.portal.OpenURI',
+                'OpenURI',
+                GLib.Variant('(ssa{sv})', ('', url, options)),
+                GLib.VariantType.new('(o)'),
+                Gio.DBusCallFlags.NONE,
+                5000,
+                None,
+            ).unpack()[0]
+        except GLib.Error as error:
+            unavailable = (
+                'ServiceUnknown',
+                'NameHasNoOwner',
+                'UnknownMethod',
+                'UnknownInterface',
+            )
+            if Gio.DBusError.get_remote_error(error) not in tuple(
+                'org.freedesktop.DBus.Error.' + name for name in unavailable
+            ):
+                raise
+            environment = os.environ.copy()
+            if activation_token:
+                environment['XDG_ACTIVATION_TOKEN'] = activation_token
+            subprocess.run(
+                [
+                    'systemd-run',
+                    '--user',
+                    '--scope',
+                    '--collect',
+                    '--quiet',
+                    '--',
+                    'sh',
+                    '-c',
+                    'xdg-open "$1" &',
+                    'xdg-open',
+                    url,
+                ],
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+            return
+        if response is None:
+            loop.run()
+        if response not in (0, 1):
+            raise ValueError('Desktop portal could not open the release notes')
+    finally:
+        bus.signal_unsubscribe(subscription)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def valid_version(version):
+    return bool(VERSION_RE.fullmatch(version))
+
+
+def _version_key(version):
+    """Compare dotted release tokens with optional ~pre-release suffix."""
+    base, _, tilde = version.partition('~')
+    tokens = []
+    for part in re.findall(r'\d+|[A-Za-z]+', base):
+        if part.isdigit():
+            tokens.append((1, int(part)))
+        else:
+            tokens.append((0, part))
+    # A ~pre-release sorts earlier than the corresponding plain release.
+    return (tokens, 0 if tilde else 1, tilde)
+
+
+def _vercmp(a, b):
+    vercmp = shutil.which('vercmp')
+    if not vercmp:
+        return None
+    proc = subprocess.run([vercmp, a, b], capture_output=True, text=True)
+    if proc.returncode == 0 and proc.stdout.strip().lstrip('-').isdigit():
+        return int(proc.stdout.strip())
+    return None
+
+
+def newer(candidate, installed):
+    if not valid_version(candidate) or not valid_version(installed):
+        return False
+    base_c, _, tilde_c = candidate.partition('~')
+    base_i, _, tilde_i = installed.partition('~')
+    cmp_base = _vercmp(base_c, base_i)
+    if cmp_base is not None:
+        if cmp_base != 0:
+            return cmp_base > 0
+        if tilde_c and tilde_i:
+            cmp_tilde = _vercmp(tilde_c, tilde_i)
+            if cmp_tilde is not None:
+                return cmp_tilde > 0
+        elif bool(tilde_c) != bool(tilde_i):
+            return not tilde_c
+        else:
+            return False
+    return _version_key(candidate) > _version_key(installed)
+
+
+def latest(repository):
+    """Do not fetch the release page or send cookies, locale or installed version."""
+    request = urllib.request.Request(
+        repository + '/releases/latest', headers={'User-Agent': 'Release-Notifier'}
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=15):
+            return None
+    except urllib.error.HTTPError as response:
+        with response:
+            if response.code != 302:
+                return None
+            location = response.headers.get('Location', '')
+    except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError):
+        return None
+    prefix = repository + '/releases/tag/'
+    if not location.startswith(prefix):
+        return None
+    tag = location[len(prefix):]
+    if not re.fullmatch(r'v?[0-9][0-9A-Za-z.+~\-]{0,127}', tag):
+        return None
+    version = tag.removeprefix('v')
+    if not valid_version(version):
+        return None
+    return version, location
+
+
+def state_directory():
+    base = os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')
+    path = Path(base) / APP
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return path
+
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def write_json(path, value):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(value) + '\n')
+    temporary.replace(path)
+
+
+def check(repository, installed, state, start_notification):
+    release = latest(repository)
+    if release is None:
+        return
+    version, url = release
+    seen = read_json(state / 'notified.json', [])
+    if not newer(version, installed) or version in seen:
+        return
+    write_json(state / 'pending.json', {'version': version, 'url': url})
+    start_notification()
+
+
+def chinese():
+    language = (
+        os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG', '')
+    )
+    return language.lower().startswith('zh')
+
+
+def notify(product, repository, state):
+    pending = read_json(state / 'pending.json', None)
+    if not pending:
+        return
+    version, url = pending['version'], pending['url']
+    tag = url.removeprefix(repository + '/releases/tag/')
+    if (
+        url != repository + '/releases/tag/' + tag
+        or not re.fullmatch(r'v?[0-9][0-9A-Za-z.+~\-]{0,127}', tag)
+        or tag.removeprefix('v') != version
+    ):
+        return
+    seen = read_json(state / 'notified.json', [])
+    if version in seen or not newer(version, RELEASE.read_text().strip()):
+        return
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    loop = GLib.MainLoop()
+    notification_id = None
+    activation_token = None
+    opening = False
+
+    def signal(connection, sender, path, interface, name, parameters):
+        nonlocal activation_token, opening
+        values = parameters.unpack()
+        if values[0] != notification_id:
+            return
+        if name == 'ActivationToken':
+            activation_token = values[1]
+        elif name == 'ActionInvoked' and values[1] in ('default', 'view'):
+            if opening:
+                return
+            opening = True
+            try:
+                open_uri(bus, url, activation_token)
+            except (OSError, ValueError, GLib.Error, subprocess.CalledProcessError) as error:
+                print(f'{APP}: {error}', file=sys.stderr)
+            finally:
+                loop.quit()
+        elif name == 'NotificationClosed' and not opening:
+            loop.quit()
+
+    subscription = bus.signal_subscribe(
+        BUS, BUS, None, OBJECT, None, Gio.DBusSignalFlags.NONE, signal
+    )
+    title = '有新版本可用' if chinese() else 'New release available'
+    action = '查看更新说明' if chinese() else 'View release notes'
+    arguments = GLib.Variant(
+        '(susssasa{sv}i)',
+        (
+            product,
+            0,
+            'software-update-available',
+            title,
+            f'{product} {version}',
+            ['default', action, 'view', action],
+            {'desktop-entry': GLib.Variant('s', APP)},
+            -1,
+        ),
+    )
+    try:
+        notification_id = bus.call_sync(
+            BUS,
+            OBJECT,
+            BUS,
+            'Notify',
+            arguments,
+            GLib.VariantType.new('(u)'),
+            Gio.DBusCallFlags.NONE,
+            5000,
+            None,
+        ).unpack()[0]
+        if not notification_id:
+            return
+        write_json(state / 'notified.json', seen + [version])
+        loop.run()
+    finally:
+        bus.signal_unsubscribe(subscription)
+        if notification_id:
+            try:
+                bus.call_sync(
+                    BUS,
+                    OBJECT,
+                    BUS,
+                    'CloseNotification',
+                    GLib.Variant('(u)', (notification_id,)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    1000,
+                    None,
+                )
+            except GLib.Error:
+                pass
+
+
+def main():
+    repository, product = json.loads((DATA / 'project.json').read_text())
+    if not re.fullmatch(r'https://github.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
+        raise ValueError('Invalid project repository')
+    state = state_directory()
+    if sys.argv[1:] == ['check']:
+        started = (
+            int(
+                subprocess.check_output(
+                    ['systemctl', '--user', 'show', '--property=UserspaceTimestampMonotonic', '--value'],
+                    text=True,
+                ).strip()
+            )
+            / 1_000_000
+        )
+        if time.monotonic() - started < 600:
+            return
+        check(
+            repository,
+            RELEASE.read_text().strip(),
+            state,
+            lambda: subprocess.run(
+                ['systemctl', '--user', 'restart', APP + '@notify.service'], check=True
+            ),
+        )
+    elif sys.argv[1:] == ['notify']:
+        notify(product, repository, state)
+    else:
+        raise ValueError('Expected check or notify')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, GLib.Error, subprocess.CalledProcessError) as error:
+        print(f'{APP}: {error}', file=sys.stderr)
+        sys.exit(1)

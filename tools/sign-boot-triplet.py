@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Sign GKI boot triplet with AVB footers via upstream tool."""
+import os
+import sys
+
+from lib.arch_workspace import WS, require_upstream
+
+upstream = require_upstream()
+os.environ.setdefault('ERHAI_WORKSPACE', str(WS))
+script = upstream / 'tools' / 'sign-boot-triplet.py'
+os.execv(sys.executable, [sys.executable, str(script), *sys.argv[1:]])

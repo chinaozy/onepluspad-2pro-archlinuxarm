@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Derive this tablet's Wi-Fi MAC address
+ConditionPathExists=!/var/lib/erhai/wifi-address
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=30
+ExecStart=/usr/bin/erhai-wifi-address --generate
+
+[Install]
+WantedBy=multi-user.target

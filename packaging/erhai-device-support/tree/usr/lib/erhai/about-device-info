@@ -1,0 +1,9 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+printf 'Device Port:\n'
+if [ -r /usr/share/mainline-release/version ]; then
+    printf 'OnePlus Pad 2 Pro (erhai) mainline %s — Arch Linux ARM + KDE Plasma\n' \
+        "$(cat /usr/share/mainline-release/version)"
+else
+    printf 'OnePlus Pad 2 Pro (erhai) mainline — Arch Linux ARM + KDE Plasma\n'
+fi

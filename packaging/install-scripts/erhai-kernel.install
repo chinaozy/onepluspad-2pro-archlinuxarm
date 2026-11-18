@@ -1,0 +1,15 @@
+post_install() {
+    local release='@KERNEL_RELEASE@'
+    local images="/usr/lib/erhai/boot/${release}"
+    local installer=/usr/bin/erhai-switch-install-linux-images
+    [ -x "$installer" ] || { echo "erhai-kernel: $installer is missing" >&2; return 1; }
+    if [ -d /run/systemd/system ]; then
+        "$installer" "$images"
+    else
+        "$installer" "$images" --no-activate
+    fi
+}
+
+post_upgrade() {
+    post_install
+}

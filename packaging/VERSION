@@ -1,0 +1,8 @@
+# The erhai device package set's release counter.  One line, <epoch-free
+# upstream version>, and the last component is bumped by hand for each release
+# that is meant to be installed over the previous one.
+#
+# It is the only thing in the package version that pacman / vercmp's ordering ever reaches:
+# everything after it identifies the build, and two builds of the same release
+# never differ in it.
+0.12.1

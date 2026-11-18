@@ -1,0 +1,10 @@
+cache/
+out/
+keys/
+kernel/
+*.pkg.tar.zst
+*.pkg.tar.xz
+__pycache__/
+*.pyc
+*.part
+.build.lock
