@@ -77,6 +77,10 @@ def build_execution_command(
     ]
     if mode in ('podman', 'docker'):
         name = 'erhai-arch-rootfs-' + uuid.uuid4().hex[:12]
+        proxy_flags = []
+        for key in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'no_proxy', 'NO_PROXY'):
+            if os.environ.get(key):
+                proxy_flags.extend(['-e', f'{key}={os.environ[key]}'])
         cmd = [
             runtime_bin,
             'run',
@@ -89,6 +93,7 @@ def build_execution_command(
             'SYS_ADMIN',
             '--security-opt',
             'apparmor=unconfined',
+            *proxy_flags,
             '--volume',
             f'{work_out}:/work',
             '--volume',
@@ -102,14 +107,16 @@ def build_execution_command(
         ]
         return cmd, name
 
-    # Native unshare mode: requires root or userns + qemu-aarch64 binfmt + bsdtar + mksquashfs
+    # Native unshare mode: prefer podman unshare (full subuid range) over single-UID --map-root-user.
+    podman = shutil.which('podman')
+    if os.geteuid() != 0 and podman:
+        unshare_prefix = [podman, 'unshare', 'unshare', '--mount', '--pid', '--fork', '--kill-child']
+    else:
+        unshare_prefix = ['unshare', '--map-root-user', '--mount', '--pid', '--fork', '--kill-child']
     cmd = [
-        'unshare',
-        '--map-root-user',
-        '--mount',
-        '--pid',
-        '--fork',
-        '--kill-child',
+        *unshare_prefix,
+        '/usr/bin/env',
+        f'WORK_DIR={work_out}',
         '/bin/bash',
         str(assembly_script),
         str(tarball),

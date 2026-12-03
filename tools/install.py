@@ -21,10 +21,14 @@ import uuid
 
 from lib.arch_workspace import ARCH_REPO, detect_container_runtime, require_upstream, sha256_file
 
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if sys.path[0] != _TOOLS_DIR:
+    sys.path.insert(0, _TOOLS_DIR)
+from lib.install_tools import ext2simg  # noqa: E402
+
 UPSTREAM = require_upstream()
 sys.path.insert(0, str(UPSTREAM / 'tools'))
 import install as upstream_install  # noqa: E402
-from lib.install_tools import ext2simg  # noqa: E402
 
 
 class ArchInstaller(upstream_install.Installer):

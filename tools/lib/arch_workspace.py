@@ -148,6 +148,29 @@ def extract_deb_member(deb_path, member_path, target_path):
     die(f'{deb_path}: member {member} not found inside {data_member}')
 
 
+def extract_deb_tree(deb_path, dest_dir):
+    """Extract an entire .deb payload into dest_dir using dpkg-deb or bsdtar fallback."""
+    deb_path = Path(deb_path)
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if shutil.which('dpkg-deb'):
+        subprocess.run(['dpkg-deb', '-x', str(deb_path), str(dest_dir)], check=True)
+        return dest_dir
+    if shutil.which('bsdtar') is None:
+        die('dpkg-deb or bsdtar is required to extract deb packages')
+    listing = subprocess.check_output(['bsdtar', '-tf', str(deb_path)], text=True).splitlines()
+    data_member = next((m for m in listing if m.startswith('data.tar')), None)
+    if not data_member:
+        die(f'{deb_path}: missing data.tar.* payload')
+    p1 = subprocess.Popen(['bsdtar', '-xOf', str(deb_path), data_member], stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(['bsdtar', '-xf', '-', '-C', str(dest_dir)], stdin=p1.stdout)
+    p1.stdout.close()
+    p2.communicate()
+    if p1.wait() != 0 or p2.returncode != 0:
+        die(f'Failed to extract {deb_path} with bsdtar')
+    return dest_dir
+
+
 def git_source_epoch(repo_dir=None):
     if 'SOURCE_DATE_EPOCH' in os.environ:
         return os.environ['SOURCE_DATE_EPOCH']

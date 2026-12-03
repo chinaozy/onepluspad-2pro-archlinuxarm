@@ -1,4 +1,5 @@
 post_install() {
+    systemctl --global enable erhai-speaker-rotation.service >/dev/null 2>&1 || true
     if [ -d /run/systemd/system ]; then
         for uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
             XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user --machine="${uid}@" daemon-reload >/dev/null 2>&1 || true
@@ -9,6 +10,10 @@ post_install() {
 
 post_upgrade() {
     post_install
+}
+
+pre_remove() {
+    systemctl --global disable erhai-speaker-rotation.service >/dev/null 2>&1 || true
 }
 
 post_remove() {

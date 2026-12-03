@@ -2,7 +2,6 @@ post_install() {
     local sleep_targets="sleep.target suspend.target hibernate.target hybrid-sleep.target"
     local units="erhai-bt-address-generate.service erhai-bt-address.service erhai-wifi-address-generate.service erhai-chassis.service erhai-physical-platform.service erhai-cover.service erhai-pen.service tablet-charge-sample.timer tablet-charge-events.service"
 
-    systemctl unmask erhai-power-key@.service >/dev/null 2>&1 || true
     for u in $units; do
         systemctl unmask "$u" >/dev/null 2>&1 || true
         systemctl enable "$u" >/dev/null 2>&1 || true
@@ -16,11 +15,19 @@ post_install() {
 
     if command -v udevadm >/dev/null 2>&1; then
         udevadm control --reload >/dev/null 2>&1 || true
-        udevadm trigger --action=change --subsystem-match=platform --sysname-match=ae00000.display-subsystem >/dev/null 2>&1 || true
-        for event in /sys/bus/hid/devices/0005:22D9:3869.*/input/input*/event*; do
+        mdss=/sys/bus/platform/devices/ae00000.display-subsystem/power/control
+        if [ -w "$mdss" ]; then
+            echo auto > "$mdss" || true
+        fi
+        for event in /sys/bus/hid/devices/0005:22D9:3869.*/input/input*/event* \
+            /sys/bus/hid/devices/0005:21CE:B907.*/input/input*/event*; do
             [ -e "$event/uevent" ] || continue
             udevadm trigger --action=change "$event" >/dev/null 2>&1 || true
         done
+    fi
+
+    if command -v sysctl >/dev/null 2>&1 && [ -f /usr/lib/sysctl.d/50-erhai-uclamp.conf ]; then
+        sysctl -p /usr/lib/sysctl.d/50-erhai-uclamp.conf >/dev/null 2>&1 || true
     fi
 
     systemctl unmask $sleep_targets >/dev/null 2>&1 || true
@@ -30,15 +37,9 @@ post_install() {
             systemctl restart tuned-ppd.service >/dev/null 2>&1 || true
         fi
         systemctl start erhai-bt-address-generate.service erhai-bt-address.service erhai-wifi-address-generate.service erhai-chassis.service >/dev/null 2>&1 || true
-        systemctl restart erhai-cover.service >/dev/null 2>&1 || true
-        for path in /sys/class/input/event*/device/name; do
-            [ -f "$path" ] || continue
-            [ "$(cat "$path")" = "pmic_pwrkey" ] || continue
-            event=${path#/sys/class/input/}
-            event=${event%%/*}
-            udevadm trigger --action=add --subsystem-match=input --sysname-match="$event" >/dev/null 2>&1 || true
-            systemctl --no-block start "erhai-power-key@${event}.service" >/dev/null 2>&1 || true
-        done
+        systemctl restart erhai-cover.service erhai-pen.service >/dev/null 2>&1 || true
+        # Retire the exclusive evdev grab; KDE PowerDevil owns the power button.
+        systemctl stop 'erhai-power-key@*.service' >/dev/null 2>&1 || true
     fi
 
     if command -v erhai-wifi-address >/dev/null 2>&1; then

@@ -21,9 +21,9 @@ ALIGNMENT_BYTES = 8 * 1024 ** 2
 STOCK_USERDATA_START = 3617586
 DEFAULT_DISK = '/dev/sda'
 
-MIN_CUSTOM_ANDROID_GIB = 48
+MIN_CUSTOM_ANDROID_GIB = 16
 MIN_CUSTOM_ROOT_GIB = 24
-MIN_CUSTOM_DATA_GIB = 16
+MIN_CUSTOM_DATA_GIB = 8
 
 DISK_PROFILES = (
     {
@@ -298,7 +298,7 @@ def main():
         print(verification)
         if 'No problems found' not in verification:
             raise RuntimeError('Partition verification failed; keep the backup and do not erase userdata')
-        print('Layout written. Reboot to Fastboot, erase userdata and metadata, then boot Android.')
+        print('Layout written. Reboot to Fastboot, erase userdata, metadata and frp, then boot Android.')
         print('Keep the GPT backup on the host. Do not run the preparation step again.')
 
 

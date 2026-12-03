@@ -1,0 +1,74 @@
+From 36821fc9d7623432e5bbc2f65a617f70ef427d37 Mon Sep 17 00:00:00 2001
+From: chinaozy <chinaozy@outlook.com>
+Date: Wed, 2 Dec 2026 21:06:27 +0800
+Subject: [PATCH 2/3] power: supply: cps8601: run initial q-cali, send wake FSK
+ on detach, and configure INT pinctrl
+
+---
+ arch/arm64/boot/dts/qcom/sm8750-erhai.dts | 10 ++++++++++
+ drivers/power/supply/cps8601.c            |  7 +++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8750-erhai.dts b/arch/arm64/boot/dts/qcom/sm8750-erhai.dts
+index a1a8a2427a51..faaff15c699b 100644
+--- a/arch/arm64/boot/dts/qcom/sm8750-erhai.dts
++++ b/arch/arm64/boot/dts/qcom/sm8750-erhai.dts
+@@ -1645,6 +1645,9 @@ cps8601: pen-charger@41 {
+ 		compatible = "oplus,wls-charger-cps8601";
+ 		reg = <0x41>;
+ 
++		pinctrl-0 = <&wls_charge_int_default>;
++		pinctrl-names = "default";
++
+ 		int-gpios = <&tlmm 172 GPIO_ACTIVE_HIGH>;
+ 		sleep-gpios = <&tlmm 106 GPIO_ACTIVE_HIGH>;
+ 		scan-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
+@@ -2135,6 +2138,13 @@ pps_cp_irq_default: pps-cp-irq-default-state {
+ 		drive-strength = <2>;
+ 	};
+ 
++	wls_charge_int_default: wls-charge-int-default-state {
++		pins = "gpio172";
++		function = "gpio";
++		bias-pull-up;
++		drive-strength = <2>;
++	};
++
+ 	qupv3_se4_spi: qupv3-se4-spi-state {
+ 		miso-pins {
+ 			pins = "gpio48";
+diff --git a/drivers/power/supply/cps8601.c b/drivers/power/supply/cps8601.c
+index aa169d1ecd86..bbb4e4b7cf78 100644
+--- a/drivers/power/supply/cps8601.c
++++ b/drivers/power/supply/cps8601.c
+@@ -853,6 +853,8 @@ static void cps8601_attach_work(struct work_struct *work)
+ 		cps8601_hboost_req(chip, CPS8601_HBOOST_ATTACH_CODE);
+ }
+ 
++static int cps8601_send_wake_fsk(struct cps8601 *chip);
++
+ static irqreturn_t cps8601_irq(int irq, void *data)
+ {
+ 	struct cps8601 *chip = data;
+@@ -883,6 +885,7 @@ static irqreturn_t cps8601_irq(int irq, void *data)
+ 		chip->present = false;
+ 		cps8601_forget_pen(chip);
+ 		chip->pen_soc = -1;
++		cps8601_send_wake_fsk(chip);
+ 		dev_info(chip->dev, "pen removed\n");
+ 	}
+ 	if (active & CPS8601_IRQ_RX_FRAME)
+@@ -970,6 +973,10 @@ static void cps8601_init_work(struct work_struct *work)
+ 	chip->ready = true;
+ 	dev_info(chip->dev, "CPS8601 ready, fw 0x%04x\n", chip->fw_version);
+ 
++	ret = cps8601_q_cali(chip);
++	if (ret)
++		dev_warn(chip->dev, "initial q-cali failed: %d\n", ret);
++
+ 	/* IRQ is armed only once the chip is up: the 2.5 s MCU boot window
+ 	 * would otherwise feed INT glitches into the handler before the
+ 	 * chip can answer, and the vendor driver registers it here too. */
+-- 
+2.56.1
+

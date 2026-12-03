@@ -1,0 +1,4 @@
+# Remap OnePlus Pencil side button from KEY_F21 (XF86TouchpadToggle in XKB/KDE)
+# to KEY_F19 (pure F19 with no built-in desktop shortcut conflict).
+evdev:name:OnePlus Pencil:*
+ KEYBOARD_KEY_70070=f19

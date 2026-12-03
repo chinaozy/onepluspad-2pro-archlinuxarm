@@ -5,8 +5,8 @@
 Packages built here:
     erhai-firmware           verified firmware closure from upstream packaging/firmware/
     erhai-audio              AudioReach topology, UCM2, WirePlumber & speaker toggle
-    erhai-display-power      backlight blanking daemon & compat/standard KDE mode toggle
-    erhai-device-support     KDE power-key, cover, BT/Wi-Fi MAC, TuneD, zram, switch & configs
+    erhai-display-power      empty transitional package retiring backlight-only blanking
+    erhai-device-support     PowerDevil/KScreenLocker, stylus BLE/hwdb, cover, BT/Wi-Fi MAC, TuneD, zram, switch & configs
     erhai-video-defaults     GStreamer VA-API rank & Firefox video preferences
     erhai-release-notifier   GitHub release check & desktop notification service
     erhai-debug              opt-in USB NCM debug channel (omitted unless --debug or --only)
@@ -159,7 +159,9 @@ def stage_device_support(root, release_version):
         'usr/libexec/erhai-kernel-retention',
         'usr/libexec/erhai-retire-legacy-debug',
         'usr/libexec/erhai-physical-platform',
-        'usr/sbin/erhai-power-key',
+        'usr/lib/tmpfiles.d/erhai-kernel-retention.conf',
+        'usr/share/gdm/dconf/50-erhai-device-settings',
+        'usr/share/gnome-settings-daemon/ambient-brightness-curve',
         'usr/share/glib-2.0/schemas/90_erhai-power.gschema.override',
         'usr/share/glib-2.0/schemas/95_erhai-desktop.gschema.override',
         'usr/share/glib-2.0/schemas/io.github.yzddmr6.erhai.desktop.gschema.xml',
@@ -216,7 +218,11 @@ def stage_device_support(root, release_version):
 
 
 def stage_display_power(root):
-    copy_tree(ARCH_REPO / 'packaging/erhai-display-power/tree', root)
+    install_file(
+        UPSTREAM / 'packaging/erhai-display-power/copyright',
+        root / 'usr/share/doc/erhai-display-power/copyright',
+        0o644,
+    )
 
 
 def stage_video_defaults(root):
@@ -239,6 +245,20 @@ def checked_sink_layout(path, wanted, in_vendor_boot=False):
         return check_choice(sink_layout(vendor_boot_dtb(blob) if in_vendor_boot else blob), wanted)
     except LayoutError as error:
         die(f'{path}: {error}')
+
+
+def keeps_boot_voltages(kernel_out, build):
+    """Whether the built kernel reports a regulator voltage the bootloader left instead of replaying it."""
+    config = set((Path(kernel_out) / '.config').read_text().splitlines())
+    system_map = Path(kernel_out) / 'System.map'
+    if sha256_file(system_map) != build['module_metadata']['System.map']:
+        die('System.map does not match the kernel build')
+    symbols = {line.split()[2] for line in system_map.read_text().splitlines() if line.count(' ') >= 2}
+    return (
+        'CONFIG_REGULATOR_QCOM_RPMH=y' in config
+        and 'rpmh_regulator_vrm_get_voltage' in symbols
+        and 'rpmh_regulator_vrm_get_voltage_sel' not in symbols
+    )
 
 
 def build_triplet(args, work):
@@ -346,6 +366,7 @@ def stage_kernel(root, args, work, release):
         'cmdline': cmdline,
         'debug_channel': bool(cmdline and 'erhai.debug=1' in cmdline),
         'abl_sink_layout': layout,
+        'abl_display_handover': keeps_boot_voltages(args.kernel_out, build),
         'kernel_modules': {
             'count': module_meta['module_count'],
             'vermagic': module_meta['vermagic'],
@@ -475,8 +496,9 @@ def main():
             },
             'erhai-display-power': {
                 'arch': 'any',
-                'pkgdesc': 'OnePlus Pad 2 Pro backlight blanking service and KDE display power mode switch',
-                'depends': ('systemd', 'python', 'powerdevil'),
+                'pkgdesc': 'Transitional package retiring backlight-only blanking on OnePlus Pad 2 Pro',
+                'licenses': ('MIT',),
+                'depends': ('systemd',),
                 'install': load_install_script('erhai-display-power'),
             },
             'erhai-device-support': {
@@ -496,7 +518,6 @@ def main():
                     'chrony',
                     'polkit',
                     'erhai-kernel-zram',
-                    'erhai-display-power',
                 ),
                 'optdepends': (
                     'python-numpy: hardware camera auto-focus calculation',
@@ -541,7 +562,6 @@ def main():
                 'depends': (
                     'erhai-release-notifier',
                     'erhai-device-support',
-                    'erhai-display-power',
                     'erhai-firmware',
                     'erhai-audio',
                     'erhai-video-defaults',

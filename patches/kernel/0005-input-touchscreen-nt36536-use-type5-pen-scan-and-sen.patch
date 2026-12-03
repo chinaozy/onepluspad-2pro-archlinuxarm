@@ -1,0 +1,125 @@
+From f09b3dd203832542a748450f67429fd39b349b60 Mon Sep 17 00:00:00 2001
+From: chinaozy <chinaozy@outlook.com>
+Date: Thu, 3 Dec 2026 14:48:05 +0800
+Subject: [PATCH 5/5] input: touchscreen: nt36536: use type5 pen scan and
+ sensitivity commands
+
+---
+ drivers/input/touchscreen/nt36536/nt36536.c | 71 +++++++++++++++++++--
+ drivers/input/touchscreen/nt36536/nt36536.h |  9 ++-
+ 2 files changed, 70 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36536.c b/drivers/input/touchscreen/nt36536/nt36536.c
+index aec5437bc895..c5fe9db05c42 100644
+--- a/drivers/input/touchscreen/nt36536/nt36536.c
++++ b/drivers/input/touchscreen/nt36536/nt36536.c
+@@ -1289,22 +1289,79 @@ static int nvt_ext_cmd(u8 sub_cmd)
+ 	return -ETIMEDOUT;
+ }
+ 
++static int nvt_ext_cmd_arg(u8 sub_cmd, u8 arg)
++{
++	u8 buf[4] = {0};
++	int ret;
++	int i;
++
++	ret = nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < 5; i++) {
++		if (buf[1] != NVT_CMD_EXT) {
++			buf[0] = EVENT_MAP_HOST_CMD;
++			buf[1] = NVT_CMD_EXT;
++			buf[2] = sub_cmd;
++			buf[3] = arg;
++			ret = CTP_SPI_WRITE(ts->client, buf, 4);
++			if (ret)
++				return ret;
++		}
++
++		msleep(20);
++
++		buf[0] = EVENT_MAP_HOST_CMD;
++		buf[1] = 0xFF;
++		buf[2] = 0xFF;
++		buf[3] = 0xFF;
++		ret = CTP_SPI_READ(ts->client, buf, 4);
++		if (ret)
++			return ret;
++		if (buf[1] == 0x00)
++			return 0;
++	}
++
++	return -ETIMEDOUT;
++}
++
+ /*
+  * Downloaded firmware starts with scanning off. Restore the requested
+  * setting after every firmware download. Called with ts->lock held.
+  */
+ static int nvt_set_pen_scan(bool enable)
+ {
++	u8 cmd = enable ? NVT_EXT_PEN_SCAN_ON_TYPE5 : NVT_EXT_PEN_SCAN_OFF;
+ 	int ret;
+ 
+-	ret = nvt_ext_cmd(enable ? NVT_EXT_PEN_SCAN_ON : NVT_EXT_PEN_SCAN_OFF);
+-	if (ret)
+-		NVT_ERR("failed to turn pen scan %s: %d\n",
+-			enable ? "on" : "off", ret);
+-	else
+-		NVT_LOG("pen scan %s\n", enable ? "on" : "off");
++	ret = nvt_ext_cmd(cmd);
++	if (ret && enable) {
++		NVT_ERR("pen scan cmd 0x%02x failed (%d), falling back to 0x%02x\n",
++			cmd, ret, NVT_EXT_PEN_SCAN_ON);
++		cmd = NVT_EXT_PEN_SCAN_ON;
++		ret = nvt_ext_cmd(cmd);
++	}
++	if (ret) {
++		NVT_ERR("failed to turn pen scan %s (cmd 0x%02x): %d\n",
++			enable ? "on" : "off", cmd, ret);
++		return ret;
++	}
+ 
+-	return ret;
++	NVT_LOG("pen scan %s (cmd 0x%02x)\n", enable ? "on" : "off", cmd);
++
++	if (enable) {
++		int sens_ret = nvt_ext_cmd_arg(NVT_EXT_PEN_SENSITIVE_LV,
++					       NVT_EXT_PEN_SENSITIVE_DEFAULT);
++		if (sens_ret)
++			NVT_ERR("failed to set pen_sensitive_level %u: %d\n",
++				NVT_EXT_PEN_SENSITIVE_DEFAULT, sens_ret);
++		else
++			NVT_LOG("pen_sensitive_level set to %u\n",
++				NVT_EXT_PEN_SENSITIVE_DEFAULT);
++	}
++
++	return 0;
+ }
+ 
+ static void nvt_restore_pen_scan(void)
+diff --git a/drivers/input/touchscreen/nt36536/nt36536.h b/drivers/input/touchscreen/nt36536/nt36536.h
+index 404a0a175a7d..0849680a9fe3 100644
+--- a/drivers/input/touchscreen/nt36536/nt36536.h
++++ b/drivers/input/touchscreen/nt36536/nt36536.h
+@@ -199,9 +199,12 @@ typedef enum {
+  * Extended host command and the pen scan sub-commands of the vendor module
+  * (EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_ON/OFF).
+  */
+-#define NVT_CMD_EXT		0x7F
+-#define NVT_EXT_PEN_SCAN_ON	0x10
+-#define NVT_EXT_PEN_SCAN_OFF	0x11
++#define NVT_CMD_EXT			0x7F
++#define NVT_EXT_PEN_SCAN_ON		0x10
++#define NVT_EXT_PEN_SCAN_OFF		0x11
++#define NVT_EXT_PEN_SCAN_ON_TYPE5	0x18
++#define NVT_EXT_PEN_SENSITIVE_LV	0x25
++#define NVT_EXT_PEN_SENSITIVE_DEFAULT	0x03
+ 
+ //---SPI READ/WRITE---
+ #define SPI_WRITE_MASK(a)	(a | 0x80)
+-- 
+2.56.1
+

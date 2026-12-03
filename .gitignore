@@ -1,7 +1,7 @@
-cache/
-out/
-keys/
-kernel/
+/cache/
+/out/
+/keys/
+/kernel/
 *.pkg.tar.zst
 *.pkg.tar.xz
 __pycache__/

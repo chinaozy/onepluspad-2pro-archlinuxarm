@@ -1,0 +1,131 @@
+From 2e608eb88191dd338e4830503e19cc4370eac317 Mon Sep 17 00:00:00 2001
+From: chinaozy <chinaozy@outlook.com>
+Date: Wed, 2 Dec 2026 21:07:06 +0800
+Subject: [PATCH 3/3] ASoC: fix component probing regression and OnePlus Pad 2
+ Pro audio support
+
+---
+ arch/arm64/boot/dts/qcom/sm8750-erhai.dts | 2 +-
+ sound/soc/qcom/common.c                   | 6 ++----
+ sound/soc/qcom/qdsp6/q6apm.c              | 1 +
+ sound/soc/qcom/qdsp6/topology.c           | 5 +++++
+ sound/soc/qcom/sc8280xp.c                 | 9 +++++++++
+ sound/soc/soc-core.c                      | 1 +
+ 6 files changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8750-erhai.dts b/arch/arm64/boot/dts/qcom/sm8750-erhai.dts
+index faaff15c699b..b8cb9b7d9bee 100644
+--- a/arch/arm64/boot/dts/qcom/sm8750-erhai.dts
++++ b/arch/arm64/boot/dts/qcom/sm8750-erhai.dts
+@@ -71,7 +71,7 @@ panel_backlight: backlight {
+ 	};
+ 
+ 	sound {
+-		compatible = "qcom,sm8750-sndcard", "qcom,sm8450-sndcard";
++		compatible = "qcom,sm8750-erhai-sndcard", "qcom,sm8750-sndcard", "qcom,sm8450-sndcard";
+ 		model = "OnePlus-Pad-2-Pro";
+ 		audio-routing = "IN1_HPHL", "HPHL_OUT",
+ 				"IN2_HPHR", "HPHR_OUT",
+diff --git a/sound/soc/qcom/common.c b/sound/soc/qcom/common.c
+index 640850e053fa..70987eb56964 100644
+--- a/sound/soc/qcom/common.c
++++ b/sound/soc/qcom/common.c
+@@ -538,7 +538,7 @@ int qcom_snd_headset_jack_setup(struct snd_soc_pcm_runtime *rtd,
+ 		if (rval != 0 && rval != -ENOTSUPP) {
+ 			dev_warn(card->dev, "Failed to set jack: %d\n", rval);
+ 			qcom_snd_headset_jack_cleanup(rtd);
+-			return rval;
++			return 0;
+ 		}
+ 	}
+ 
+@@ -577,10 +577,8 @@ int qcom_snd_wcd_jack_setup(struct snd_soc_pcm_runtime *rtd,
+ 		for_each_rtd_codec_dais(rtd, i, codec_dai) {
+ 			rval = snd_soc_component_set_jack(codec_dai->component,
+ 							  jack, NULL);
+-			if (rval != 0 && rval != -ENOTSUPP) {
++			if (rval != 0 && rval != -ENOTSUPP)
+ 				dev_warn(card->dev, "Failed to set jack: %d\n", rval);
+-				return rval;
+-			}
+ 		}
+ 
+ 		break;
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index 18964e2d2555..a2dfa041bfb5 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -885,6 +885,7 @@ EXPORT_SYMBOL_GPL(q6apm_graph_flush);
+ 
+ static int q6apm_audio_probe(struct snd_soc_component *component)
+ {
++	dev_info(component->dev, "q6apm_audio_probe: component probe started\n");
+ 	return audioreach_tplg_init(component);
+ }
+ 
+diff --git a/sound/soc/qcom/qdsp6/topology.c b/sound/soc/qcom/qdsp6/topology.c
+index b10b6b3d2a7d..c155e4fe0279 100644
+--- a/sound/soc/qcom/qdsp6/topology.c
++++ b/sound/soc/qcom/qdsp6/topology.c
+@@ -1440,6 +1440,9 @@ int audioreach_tplg_init(struct snd_soc_component *component)
+ 	if (!tplg_fw_name)
+ 		return -ENOMEM;
+ 
++	dev_info(dev, "audioreach_tplg_init: requested tplg '%s' for card '%s'\n",
++		 tplg_fw_name, card->name);
++
+ 	const struct firmware *fw __free(firmware) = NULL;
+ 	ret = request_firmware(&fw, tplg_fw_name, dev);
+ 	if (ret < 0) {
+@@ -1447,7 +1450,9 @@ int audioreach_tplg_init(struct snd_soc_component *component)
+ 		return ret;
+ 	}
+ 
++	dev_info(dev, "audioreach_tplg_init: loaded tplg fw size %zu, loading components\n", fw->size);
+ 	ret = snd_soc_tplg_component_load(component, &audioreach_tplg_ops, fw);
++	dev_info(dev, "audioreach_tplg_init: snd_soc_tplg_component_load returned %d\n", ret);
+ 	if (ret < 0) {
+ 		if (ret != -EPROBE_DEFER)
+ 			dev_err(dev, "tplg component load failed: %d\n", ret);
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index d261b0843726..e396f45a6543 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -800,6 +800,13 @@ static const struct qcom_snd_soc_common sm8750_priv_data = {
+ 	.wcd_jack = true,
+ };
+ 
++static const struct qcom_snd_soc_common erhai_priv_data = {
++	.driver_name = "sm8750",
++	.dapm_widgets = sc8280xp_dapm_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(sc8280xp_dapm_widgets),
++	.mi2s_bclk_enable = true,
++};
++
+ static const struct qcom_snd_soc_common xiaomi_piano_priv_data = {
+ 	.driver_name = "sm8750",
+ 	.dapm_widgets = sc8280xp_dapm_widgets,
+@@ -836,6 +843,8 @@ static const struct of_device_id snd_sc8280xp_dt_match[] = {
+ 	{ .compatible = "qcom,sm8475-sndcard", .data = &sm8475_priv_data },
+ 	{ .compatible = "qcom,sm8550-sndcard", .data = &sm8550_priv_data },
+ 	{ .compatible = "qcom,sm8650-sndcard", .data = &sm8650_priv_data },
++	{ .compatible = "oneplus,erhai-sndcard", .data = &erhai_priv_data },
++	{ .compatible = "qcom,sm8750-erhai-sndcard", .data = &erhai_priv_data },
+ 	{ .compatible = "qcom,sm8750-sndcard", .data = &sm8750_priv_data },
+ 	{ .compatible = "xiaomi,piano-sndcard", .data = &xiaomi_piano_priv_data },
+ 	{}
+diff --git a/sound/soc/soc-core.c b/sound/soc/soc-core.c
+index 68b54e509b65..ce6d234132d4 100644
+--- a/sound/soc/soc-core.c
++++ b/sound/soc/soc-core.c
+@@ -387,6 +387,7 @@ static struct snd_soc_pcm_runtime *soc_new_pcm_runtime(
+ 		device_unregister(dev);
+ 		return NULL;
+ 	}
++	rtd->num_components = 0;
+ 
+ 	rtd->dev = dev;
+ 	INIT_LIST_HEAD(&rtd->list);
+-- 
+2.56.1
+

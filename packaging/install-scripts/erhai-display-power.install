@@ -1,12 +1,24 @@
 post_install() {
     if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl stop erhai-display-power.service erhai-display-power.socket >/dev/null 2>&1 || true
     fi
-    if ! systemctl is-enabled erhai-display-power.socket 2>/dev/null | grep -q '^masked'; then
-        systemctl enable erhai-display-power.socket >/dev/null 2>&1 || true
-        if [ -d /run/systemd/system ]; then
-            systemctl start erhai-display-power.socket >/dev/null 2>&1 || true
-        fi
+    systemctl disable erhai-display-power.socket erhai-display-power.service >/dev/null 2>&1 || true
+    systemctl unmask --runtime erhai-display-power.socket erhai-display-power.service >/dev/null 2>&1 || true
+    systemctl unmask erhai-display-power.socket erhai-display-power.service >/dev/null 2>&1 || true
+    for base in /etc /run; do
+        rm -f "$base/erhai/display-power-mode"
+        for path in \
+            "$base/udev/rules.d/81-erhai-display-power.rules" \
+            "$base/environment.d/80-erhai-display-power-compat.conf" \
+            "$base/systemd/system/erhai-display-power.socket" \
+            "$base/systemd/system/erhai-display-power.service"; do
+            if [ -L "$path" ] && [ "$(readlink "$path")" = "/dev/null" ]; then
+                rm -f "$path"
+            fi
+        done
+    done
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
     fi
 }
 
@@ -14,24 +26,7 @@ post_upgrade() {
     post_install
 }
 
-pre_remove() {
-    if [ -d /run/systemd/system ]; then
-        systemctl stop erhai-display-power.service erhai-display-power.socket >/dev/null 2>&1 || true
-    fi
-    systemctl disable erhai-display-power.socket >/dev/null 2>&1 || true
-}
-
 post_remove() {
-    systemctl unmask --runtime erhai-display-power.socket erhai-display-power.service >/dev/null 2>&1 || true
-    systemctl unmask erhai-display-power.socket erhai-display-power.service >/dev/null 2>&1 || true
-    for base in /etc /run; do
-        rm -f "$base/erhai/display-power-mode"
-        for mask in udev/rules.d/81-erhai-display-power.rules environment.d/80-erhai-display-power-compat.conf; do
-            if [ -L "$base/$mask" ] && [ "$(readlink "$base/$mask")" = "/dev/null" ]; then
-                rm -f "$base/$mask"
-            fi
-        done
-    done
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
     fi

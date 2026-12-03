@@ -15,8 +15,9 @@
     ]
   },
   "pacman_mirrors": [
-    "https://mirrors.ustc.edu.cn/archlinuxarm/$arch/$repo",
+    "https://mirror.sysu.edu.cn/archlinuxarm/$arch/$repo",
     "https://mirrors.bfsu.edu.cn/archlinuxarm/$arch/$repo",
+    "https://mirrors.ustc.edu.cn/archlinuxarm/$arch/$repo",
     "http://mirror.archlinuxarm.org/$arch/$repo"
   ],
   "build_host": {

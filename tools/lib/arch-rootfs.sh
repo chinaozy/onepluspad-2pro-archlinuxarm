@@ -12,7 +12,8 @@ MIRRORS_STR=$6
 PACKAGES_STR=$7
 
 export LC_ALL=C.UTF-8
-ROOT=/work/root
+WORK_DIR=${WORK_DIR:-/work}
+ROOT="$WORK_DIR/root"
 mounted_proc=0
 mounted_dev=0
 
@@ -44,8 +45,8 @@ cleanup() {
     if [ "$mounted_proc" = 1 ] || [ "$mounted_dev" = 1 ]; then
         kill_chroot_daemons
     fi
-    if [ "$mounted_proc" = 1 ]; then umount -R "$ROOT/proc" || status=1; fi
-    if [ "$mounted_dev" = 1 ]; then umount -R "$ROOT/dev" || status=1; fi
+    if [ "$mounted_proc" = 1 ]; then umount -R "$ROOT/proc" 2>/dev/null || umount -l "$ROOT/proc" || status=1; fi
+    if [ "$mounted_dev" = 1 ]; then umount -R "$ROOT/dev" 2>/dev/null || umount -l "$ROOT/dev" || status=1; fi
     if [ "$status" = 0 ]; then
         rm -rf "$ROOT"
     fi
@@ -80,7 +81,7 @@ if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
 fi
 
 mkdir -p "$ROOT/work-repo"
-cp -a /work/repo/*.pkg.tar.zst "$ROOT/work-repo/"
+cp -a "$WORK_DIR"/repo/*.pkg.tar.zst "$ROOT/work-repo/"
 
 mount --rbind /dev "$ROOT/dev"
 mount --make-rslave "$ROOT/dev"
@@ -154,7 +155,7 @@ run_in_root '
 
 sed -i 's/^#CheckSpace/CheckSpace/' "$ROOT/etc/pacman.conf"
 
-run_in_root 'pacman -Q' > /work/rootfs-packages.txt
+run_in_root 'pacman -Q' > "$WORK_DIR/rootfs-packages.txt"
 
 for path in var/lib/erhai/bt-address var/lib/erhai/wifi-address \
             var/lib/erhai/sensors/persist/registry var/lib/erhai/switch/android \
@@ -172,10 +173,10 @@ if [ ! -f "$ROOT/var/lib/erhai/switch/ubuntu/SHA256SUMS" ]; then
 fi
 
 kill_chroot_daemons
-umount -R "$ROOT/proc"
+umount -R "$ROOT/proc" 2>/dev/null || umount -l "$ROOT/proc"
 mounted_proc=0
-umount -R "$ROOT/dev"
+umount -R "$ROOT/dev" 2>/dev/null || umount -l "$ROOT/dev"
 mounted_dev=0
 
 echo "Building rootfs.squashfs (zstd)..."
-mksquashfs "$ROOT" /work/rootfs.squashfs -noappend -comp zstd -processors "$JOBS" -no-progress
+mksquashfs "$ROOT" "$WORK_DIR/rootfs.squashfs" -noappend -comp zstd -processors "$JOBS" -no-progress

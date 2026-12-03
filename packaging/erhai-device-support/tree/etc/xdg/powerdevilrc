@@ -1,19 +1,19 @@
 # PowerDevil defaults for OnePlus Pad 2 Pro (erhai).
-# Leave power button handling inert so erhai-power-key owns the lock/suspend sequence.
+# Let KDE PowerDevil handle the power button natively (64 = Turn off screen).
 [AC][SuspendAndShutdown]
-PowerButtonAction=0
+PowerButtonAction=64
 LidAction=1
 InhibitLidActionWhenExternalMonitorPresent=true
 SleepMode=1
 
 [Battery][SuspendAndShutdown]
-PowerButtonAction=0
+PowerButtonAction=64
 LidAction=1
 InhibitLidActionWhenExternalMonitorPresent=true
 SleepMode=1
 
 [LowBattery][SuspendAndShutdown]
-PowerButtonAction=0
+PowerButtonAction=64
 LidAction=1
 InhibitLidActionWhenExternalMonitorPresent=true
 SleepMode=1

@@ -1,8 +1,0 @@
-[AC][Display]
-TurnOffDisplayWhenIdle=false
-
-[Battery][Display]
-TurnOffDisplayWhenIdle=false
-
-[LowBattery][Display]
-TurnOffDisplayWhenIdle=false

@@ -8,7 +8,8 @@ export ERHAI_WORKSPACE=${ERHAI_WORKSPACE:-"$repo"}
 export OUT_DIR=${OUT_DIR:-"$ERHAI_WORKSPACE/out/kernel"}
 export ALLOW_UNPINNED_KERNEL=${ALLOW_UNPINNED_KERNEL:-1}
 
-rust_root="$repo/cache/tools/rust-toolchain"
+rust_root="$ERHAI_WORKSPACE/cache/tools/rust-toolchain"
+[[ -d "$rust_root" ]] || rust_root="$repo/cache/tools/rust-toolchain"
 if [[ -d "$rust_root" ]]; then
 	export RUSTC=${RUSTC:-"$rust_root/bin/rustc"}
 	export BINDGEN=${BINDGEN:-"$rust_root/bin/bindgen"}
