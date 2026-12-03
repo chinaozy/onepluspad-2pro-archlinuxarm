@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'tools'))
 
 from lib.arch_pkg import build_pkg_tar_zst  # noqa: E402
-from lib.arch_workspace import extract_deb_member  # noqa: E402
+from lib.arch_workspace import extract_deb_member, extract_deb_tree  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('arch_rootfs', REPO / 'tools/build-arch-rootfs.py')
 rootfs = importlib.util.module_from_spec(spec)
@@ -41,6 +41,8 @@ class ArchRootfsAndBootTest(unittest.TestCase):
         text = (REPO / 'initramfs/init-ncm').read_text()
         self.assertIn('/usr/lib/erhai/debug/erhai-debug.pkg.tar.zst', text)
         self.assertIn('pacman -U --noconfirm', text)
+        self.assertIn('arm_recovery()', text)
+        self.assertIn('86400', text)
 
     def test_build_execution_command_preserves_quoted_args(self):
         cmd, name = rootfs.build_execution_command(
@@ -127,6 +129,69 @@ class ArchRootfsAndBootTest(unittest.TestCase):
             with mock.patch('lib.arch_workspace.shutil.which', side_effect=lambda x: None if x == 'dpkg-deb' else f'/usr/bin/{x}'):
                 extract_deb_member(deb, 'usr/bin/busybox', out)
             self.assertEqual(out.read_bytes(), b'BUSYBOX_BINARY_STUB')
+
+    def test_extract_deb_tree_with_bsdtar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload_dir = root / 'payload'
+            (payload_dir / 'usr/lib/test').mkdir(parents=True)
+            (payload_dir / 'usr/lib/test/libfoo.so').write_bytes(b'ELF_STUB')
+            data_tar = root / 'data.tar.xz'
+            subprocess.run(['bsdtar', '-cJf', str(data_tar), '-C', str(payload_dir), '.'], check=True)
+            deb_bin = root / 'debian-binary'
+            deb_bin.write_text('2.0\n')
+            deb = root / 'test.deb'
+            subprocess.run(['ar', 'rc', str(deb), str(deb_bin), str(data_tar)], check=True)
+
+            dest = root / 'sysroot'
+            with mock.patch('lib.arch_workspace.shutil.which', side_effect=lambda x: None if x == 'dpkg-deb' else f'/usr/bin/{x}'):
+                extract_deb_tree(deb, dest)
+            self.assertEqual((dest / 'usr/lib/test/libfoo.so').read_bytes(), b'ELF_STUB')
+
+    def test_native_execution_command_sets_work_dir(self):
+        cmd, name = rootfs.build_execution_command(
+            mode='native',
+            runtime_bin=None,
+            host_image='docker.io/library/archlinux:latest',
+            work_out=Path('/tmp/work-native'),
+            tarball=Path('/tmp/ArchLinuxARM-aarch64-latest.tar.gz'),
+            assembly_script=Path('/tmp/assemble.sh'),
+            jobs=4,
+            username='erhai',
+            password='secret',
+            hostname='erhai',
+            mirrors=['https://m1/$arch/$repo'],
+            packages=['base'],
+        )
+        self.assertIsNone(name)
+        self.assertIn('WORK_DIR=/tmp/work-native', cmd)
+
+    def test_patches_only_kernel_and_local_install_tools_used(self):
+        self.assertTrue((REPO / 'tools/lib/install_tools.py').is_file())
+        self.assertFalse((REPO / 'patches/tools').exists())
+        kernel_patches = sorted((REPO / 'patches/kernel').glob('*.patch'))
+        self.assertGreaterEqual(len(kernel_patches), 1)
+        ignored = subprocess.run(
+            ['git', '-C', str(REPO), 'check-ignore', str(kernel_patches[0])],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(ignored.returncode, 0, 'patches/kernel/*.patch must not be gitignored')
+
+        resolved = subprocess.check_output(
+            [
+                sys.executable,
+                '-c',
+                'import importlib.util, pathlib, sys; '
+                f'sys.path.insert(0, {str(REPO / "tools")!r}); '
+                f'spec = importlib.util.spec_from_file_location("arch_install", {str(REPO / "tools/install.py")!r}); '
+                'mod = importlib.util.module_from_spec(spec); '
+                'spec.loader.exec_module(mod); '
+                'print(pathlib.Path(mod.ext2simg.__code__.co_filename).resolve())',
+            ],
+            text=True,
+        ).strip()
+        self.assertEqual(Path(resolved), (REPO / 'tools/lib/install_tools.py').resolve())
 
 
 if __name__ == '__main__':

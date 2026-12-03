@@ -19,6 +19,8 @@ class PogoEscHwdbTest(unittest.TestCase):
     def test_hwdb_matches_consumer_control_device(self):
         self.assertIn('evdev:name:OnePlus Pad 2 Pro Keyboard Consumer Control:*', self.hwdb)
         self.assertIn('evdev:input:b0005v22D9p3869*', self.hwdb)
+        self.assertIn('evdev:name:COOSTART-OP132 Consumer Control:*', self.hwdb)
+        self.assertIn('evdev:input:b0005v21CEpB907*', self.hwdb)
 
     def test_hwdb_maps_ac_back_to_esc(self):
         self.assertIn('KEYBOARD_KEY_c0224=esc', self.hwdb)
@@ -42,6 +44,7 @@ class PogoEscHwdbTest(unittest.TestCase):
 
     def test_install_script_replays_existing_bluetooth_devices(self):
         self.assertIn('/sys/bus/hid/devices/0005:22D9:3869.', self.install_script)
+        self.assertIn('/sys/bus/hid/devices/0005:21CE:B907.', self.install_script)
         self.assertIn('input*/event*', self.install_script)
         self.assertIn('udevadm trigger --action=change', self.install_script)
 

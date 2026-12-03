@@ -97,7 +97,6 @@ class ArchPkgTest(unittest.TestCase):
             support = next(out.glob('erhai-device-support-*.pkg.tar.zst'))
             support_files = subprocess.check_output(['pacman', '-Qpl', str(support)], text=True)
             for expected in (
-                '/usr/bin/erhai-power-key',
                 '/usr/bin/erhai-cover',
                 '/usr/bin/erhai-bt-address',
                 '/usr/bin/erhai-wifi-address',
@@ -108,8 +107,12 @@ class ArchPkgTest(unittest.TestCase):
                 '/usr/lib/systemd/system/tablet-charge-events.service',
                 '/usr/lib/systemd/system/tablet-charge-sample.timer',
                 '/usr/lib/systemd/logind.conf.d/95-tablet-charge.conf',
+                '/usr/lib/sysctl.d/50-erhai-uclamp.conf',
                 '/usr/libexec/erhai-focus-camera',
                 '/usr/libexec/erhai-pen-connect',
+                '/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb',
+                '/usr/lib/systemd/system/bluetooth.service.d/10-erhai-experimental.conf',
+                '/usr/lib/systemd/system/erhai-pen.service.d/10-state-dir.conf',
                 '/etc/xdg/powerdevilrc',
                 '/etc/xdg/kscreenlockerrc',
                 '/etc/xdg/kcm-about-distrorc',
@@ -117,8 +120,27 @@ class ArchPkgTest(unittest.TestCase):
                 '/usr/share/mainline-release/version',
             ):
                 self.assertIn(expected, support_files)
+            for retired in (
+                '/usr/bin/erhai-power-key',
+                '/usr/lib/systemd/system/erhai-power-key@.service',
+                '/usr/lib/udev/rules.d/82-erhai-power-key.rules',
+                '/usr/lib/systemd/system-sleep/erhai-suspend-cycle.sh',
+                '/usr/share/gdm/dconf/50-erhai-device-settings',
+                '/usr/share/gnome-settings-daemon/ambient-brightness-curve',
+                '/usr/lib/tmpfiles.d/erhai-kernel-retention.conf',
+            ):
+                self.assertNotIn(retired, support_files)
             self.assertNotIn('piano-osk-guard', support_files)
             self.assertNotIn('flash-kernel', support_files)
+
+            display_power = next(out.glob('erhai-display-power-*.pkg.tar.zst'))
+            dp_files = subprocess.check_output(['pacman', '-Qpl', str(display_power)], text=True)
+            self.assertIn('/usr/share/doc/erhai-display-power/copyright', dp_files)
+            self.assertNotIn('erhai-display-power-mode', dp_files)
+
+            audio_install = REPO / 'packaging/install-scripts/erhai-audio.install'
+            subprocess.run(['bash', '-n', str(audio_install)], check=True)
+            self.assertIn('systemctl --global enable erhai-speaker-rotation.service', audio_install.read_text())
 
 
 if __name__ == '__main__':

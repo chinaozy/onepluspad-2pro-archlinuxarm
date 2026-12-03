@@ -123,8 +123,13 @@ class PrepareDualbootTests(unittest.TestCase):
         self.assertEqual(plan['root_gib'], 32)
         self.assertGreater(plan['data_gib'], 69)
 
-        with self.assertRaisesRegex(RuntimeError, 'at least 48 GiB'):
-            prepare.resolve_layout_spec(profile, android_gib=40)
+        linux_only = prepare.resolve_layout_spec(profile, android_gib=16, root_gib=40)
+        linux_only_plan = prepare.layout_plan('/dev/sda', info, LAST_USABLE_256G, linux_only)
+        self.assertEqual(linux_only_plan['android_gib'], 16)
+        self.assertGreater(linux_only_plan['data_gib'], 160)
+
+        with self.assertRaisesRegex(RuntimeError, 'at least 16 GiB'):
+            prepare.resolve_layout_spec(profile, android_gib=12)
         with self.assertRaisesRegex(RuntimeError, 'at least 24 GiB'):
             prepare.resolve_layout_spec(profile, root_gib=16)
 
