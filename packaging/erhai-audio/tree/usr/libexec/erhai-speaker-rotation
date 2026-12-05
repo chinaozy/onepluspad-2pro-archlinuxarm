@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -36,6 +37,7 @@ class SpeakerRotation:
         )
         self.last_transform = None
         self.last_node = None
+        self.sensor_timer_id = None
 
         # Reapply after PipeWire recreates filter nodes (including suspend).
         self.pw = Gio.Subprocess.new(['pw-dump', '--monitor'], Gio.SubprocessFlags.STDOUT_PIPE)
@@ -75,13 +77,52 @@ class SpeakerRotation:
     def on_monitors_changed(self, *_args):
         self.update()
 
+    def _schedule_sensor_settled(self):
+        if getattr(self, "sensor_timer_id", None) is not None:
+            GLib.source_remove(self.sensor_timer_id)
+        self.sensor_timer_id = GLib.timeout_add(300, self._on_sensor_settled)
+
+    def _on_sensor_settled(self):
+        self.sensor_timer_id = None
+        self.update()
+        return False
+
     def on_sensor_changed(self, _conn, _sender, _path, _iface, _signal, params):
         try:
             iface_name, changed_props, _invalidated = params.unpack()
             if iface_name == SENSOR_IFACE and "AccelerometerOrientation" in changed_props:
                 self.update()
+                self._schedule_sensor_settled()
         except Exception:
             self.update()
+            self._schedule_sensor_settled()
+
+    def _kscreen_env(self):
+        env = os.environ.copy()
+        if env.get("WAYLAND_DISPLAY"):
+            env.setdefault("QT_QPA_PLATFORM", "wayland")
+            return env
+
+        runtime_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        try:
+            entries = sorted(os.listdir(runtime_dir))
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not entry.startswith("wayland-") or entry.endswith(".lock"):
+                continue
+            path = os.path.join(runtime_dir, entry)
+            try:
+                if stat.S_ISSOCK(os.stat(path).st_mode):
+                    env["WAYLAND_DISPLAY"] = entry
+                    env.setdefault("QT_QPA_PLATFORM", "wayland")
+                    return env
+            except OSError:
+                continue
+
+        if env.get("DISPLAY"):
+            return env
+        return None
 
     def internal_transform(self):
         # 1. Try GNOME Mutter if owner exists
@@ -105,35 +146,51 @@ class SpeakerRotation:
             except GLib.Error:
                 pass
 
-        # 2. Try kscreen-doctor if in KDE Wayland session
+        # 2. Try kscreen-doctor if in KDE Wayland/X11 session
         if shutil.which("kscreen-doctor"):
-            try:
-                res = subprocess.run(
-                    ["kscreen-doctor", "-j"],
-                    capture_output=True, text=True, timeout=3
-                )
-                if res.returncode == 0:
-                    data = json.loads(res.stdout)
-                    for out in data.get("outputs", []):
-                        if out.get("connected") and out.get("enabled"):
-                            rot = out.get("rotation", 1)
-                            mapping = {1: 0, 8: 1, 4: 2, 2: 3}
+            kscreen_env = self._kscreen_env()
+            if kscreen_env is not None:
+                try:
+                    res = subprocess.run(
+                        ["kscreen-doctor", "-j"],
+                        capture_output=True, text=True, timeout=3,
+                        env=kscreen_env,
+                    )
+                    if res.returncode == 0:
+                        data = json.loads(res.stdout)
+                        active = [
+                            out for out in data.get("outputs", [])
+                            if out.get("connected") and out.get("enabled")
+                        ]
+                        builtin = next(
+                            (
+                                out for out in active
+                                if out.get("type") == 7
+                                or out.get("name", "").startswith(("DSI-", "eDP-", "LVDS-"))
+                            ),
+                            None,
+                        )
+                        target_out = builtin or (active[0] if active else None)
+                        if target_out is not None:
+                            rot = target_out.get("rotation", 1)
+                            mapping = {1: 0, 2: 1, 4: 2, 8: 3}
                             if rot in mapping:
                                 return mapping[rot]
-            except Exception:
-                pass
+                except Exception:
+                    pass
 
         # 3. Fallback to net.hadess.SensorProxy on system bus
-        if self.sys_connection:
+        sys_connection = getattr(self, "sys_connection", None)
+        if sys_connection:
             try:
                 sys_proxy = Gio.DBusProxy.new_sync(
-                    self.sys_connection, Gio.DBusProxyFlags.NONE, None,
+                    sys_connection, Gio.DBusProxyFlags.NONE, None,
                     SENSOR_BUS, SENSOR_PATH, SENSOR_IFACE, None
                 )
                 prop = sys_proxy.get_cached_property("AccelerometerOrientation")
                 if prop:
                     val = prop.get_string()
-                    mapping = {"normal": 0, "right-up": 1, "bottom-up": 2, "left-up": 3}
+                    mapping = {"normal": 0, "left-up": 1, "bottom-up": 2, "right-up": 3}
                     if val in mapping:
                         return mapping[val]
             except Exception:

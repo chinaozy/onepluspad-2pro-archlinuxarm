@@ -68,17 +68,44 @@ class Speaker(unittest.TestCase):
     def test_kscreen_rotation_detection(self):
         self.service.proxy = Mock()
         self.service.proxy.get_name_owner.return_value = None
-        with patch('shutil.which', return_value='/usr/bin/kscreen-doctor'):
-            with patch('subprocess.run') as mock_run:
-                # KScreen rotation 8 (Right) -> transform 1 (90 deg)
-                mock_run.return_value = Mock(
-                    returncode=0,
-                    stdout=json.dumps({'outputs': [{'connected': True, 'enabled': True, 'rotation': 8}]})
-                )
-                self.assertEqual(self.service.internal_transform(), 1)
+        self.service.sys_connection = None
+        with patch('shutil.which', return_value='/usr/bin/kscreen-doctor'), \
+             patch.object(self.service, '_kscreen_env', return_value={'WAYLAND_DISPLAY': 'wayland-1', 'QT_QPA_PLATFORM': 'wayland'}):
+            for rot, expected_transform in ((1, 0), (2, 1), (4, 2), (8, 3)):
+                with patch('subprocess.run') as mock_run:
+                    mock_run.return_value = Mock(
+                        returncode=0,
+                        stdout=json.dumps({
+                            'outputs': [
+                                {'connected': True, 'enabled': True, 'name': 'HDMI-1', 'type': 2, 'rotation': 1},
+                                {'connected': True, 'enabled': True, 'name': 'DSI-1', 'type': 7, 'rotation': rot},
+                            ]
+                        }),
+                    )
+                    self.assertEqual(self.service.internal_transform(), expected_transform)
+
+    def test_sensor_proxy_fallback_when_no_display(self):
+        self.service.proxy = Mock()
+        self.service.proxy.get_name_owner.return_value = None
+        self.service.sys_connection = Mock()
+        with patch('shutil.which', return_value='/usr/bin/kscreen-doctor'), \
+             patch.object(self.service, '_kscreen_env', return_value=None), \
+             patch('subprocess.run') as mock_run, \
+             patch.object(self.module['Gio'].DBusProxy, 'new_sync') as mock_proxy_new:
+            for orientation, expected_transform in (
+                ('normal', 0),
+                ('left-up', 1),
+                ('bottom-up', 2),
+                ('right-up', 3),
+            ):
+                prop = Mock()
+                prop.get_string.return_value = orientation
+                mock_proxy_new.return_value.get_cached_property.return_value = prop
+                self.assertEqual(self.service.internal_transform(), expected_transform)
+            mock_run.assert_not_called()
 
     def test_four_orientations_and_recreated_node(self):
-        for transform, expected in enumerate([(0, 1, 2, 3), (3, 1, 2, 0), (3, 2, 1, 0), (0, 2, 1, 3)]):
+        for transform, expected in enumerate([(0, 1, 2, 3), (1, 3, 0, 2), (3, 2, 1, 0), (2, 0, 3, 1)]):
             with patch('subprocess.run') as run:
                 run.return_value.stdout = json.dumps([
                     {

@@ -18,7 +18,7 @@
 | **4** | 系统关机或重启卡死在 `shutdown[1]: Shutting down / Rebooting`，需强制长按按键关机 | 关机时内核解绑声卡及 HDMI codec 驱动，`hdmi-codec.c` 中发生空指针解引用崩溃（Kernel Oops），阻断关机流程 | `sound/soc/codecs/hdmi-codec.c` | **已解决（内核补丁 0001）**<br>[0001-ASoC-hdmi-codec-guard-against-NULL-card-dapm-during-.patch](../patches/kernel/0001-ASoC-hdmi-codec-guard-against-NULL-card-dapm-during-.patch) |
 | **5** | 板载扬声器（6 功放）与麦克风完全无法出声及录音，`aplay -l` 列表为空 | **Linux 6.14/7.4 ASoC 核心层上游严重回归**：`devm_kzalloc_flex` 导致 `rtd->num_components` 预置，所有 DAI Link 探测时循环立即退出（0 components probed），致使拓扑固件与功放未加载；叠加平板无 3.5mm 耳机孔导致 jack 报错中断 | `sound/soc/soc-core.c`<br>`sound/soc/qcom/common.c`<br>`sound/soc/qcom/sc8280xp.c`<br>`arch/arm64/boot/dts/qcom/sm8750-erhai.dts` | **已解决（内核补丁 0003）**<br>[0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch](../patches/kernel/0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch) |
 | **6** | 手写笔充电芯片初始化校验与摘笔唤醒基础设施 | 初始化阶段触发 Q-cali 校准，摘笔时预留 wake FSK 入口，并为 GPIO 172 配置上拉 pinctrl | `drivers/power/supply/cps8601.c`<br>`arch/arm64/boot/dts/qcom/sm8750-erhai.dts` | **已解决（内核补丁 0002）**<br>[0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch](../patches/kernel/0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch) |
-| **7** | 旋转扬声器竖屏模式（90°/270°）前/后声道上下颠倒，KDE 桌面环境下旋转未正确联动 | 旋转矩阵中 90° 与 270° 映射将屏幕上方物理喇叭配置给了后声道；原服务仅监听 GNOME Mutter DBus，未适配 KDE KScreen 与 SensorProxy | `erhai-audio` | **已解决（已合入本仓库）**<br>[config.json](../packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json)<br>[erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation) |
+| **7** | 旋转扬声器竖屏模式（90°/270°）声道翻转与 KDE 桌面环境旋转未联动 | 原服务仅监听 GNOME Mutter DBus，未适配 KDE KScreen 与 SensorProxy；此前下游误覆写 `config.json` 并反转了 KScreen/SensorProxy 的 90°/270° 映射，且用户服务缺少 `WAYLAND_DISPLAY` 导致 `kscreen-doctor` 崩溃 | `erhai-audio` | **已解决（已合入本仓库）**<br>[erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation) |
 | **8** | 一加手写笔 2（OnePlus Pencil 2）停放唤醒失效、BLE 自动连接、侧键及满电/EPT 功耗异常 | 1) 摘笔 `wake_fsk` 误触 MCU 关断序列并无条件触发 EPT；`sleep_gpiod` 未在 init 后拉低且 `0x3e` 误按 8 位读取导致 EPT 76Hz 死循环；满电后 `hboost` 未降回 7V<br>2) 手写笔广播含 `AD flags = 0x04` 导致 `StartDiscovery` 找不到；缺少 GATT 握手及周期电量轮询<br>3) 侧键 `KEY_F21` 与 KDE 触控板切换热键冲突 | `drivers/power/supply/cps8601.c`<br>`drivers/input/touchscreen/nt36536/`<br>`erhai-device-support` | **已解决（已实机验证）**<br>[0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch](../patches/kernel/0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch)<br>[0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch](../patches/kernel/0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch)<br>[erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)<br>[90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb) |
 
 ---
@@ -85,20 +85,19 @@
   2. 在 `arch/arm64/boot/dts/qcom/sm8750-erhai.dts` 中增加 `wls_charge_int_default` pinctrl 引脚定义（配置上拉及 2mA 驱动能力），并绑定到 `pen-charger@41`。
 * **对应补丁**：[0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch](../patches/kernel/0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch) 与后续对齐补丁 [0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch](../patches/kernel/0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch)。
 
-### 2.7 旋转扬声器竖屏方位校正与 KDE Plasma 6 桌面适配
+### 2.7 旋转扬声器 KDE Plasma 6 桌面适配与竖屏声道映射对齐
 
 * **故障原因**：
-  1. **竖屏方位颠倒**：在上游原始的声道重定向矩阵中，横屏模式（0° 与 180°）和左右声道方位正确；但在竖屏模式（90° 与 270°）下，矩阵将屏幕上方物理喇叭分配给了后声道（RL/RR），将下方物理喇叭分配给了前声道（FL/FR），导致竖屏状态下前/后声道上下颠倒。
-  2. **KDE 桌面环境联动缺失**：上游脚本仅监听 GNOME Mutter 的 `org.gnome.Mutter.DisplayConfig` 信号，在 Arch ARM + KDE Plasma 6 环境下无法感知屏幕旋转。
+  1. **KDE 桌面环境联动缺失与环境变量问题**：上游 `erhai-speaker-rotation` 仅监听 GNOME Mutter 的 `org.gnome.Mutter.DisplayConfig` 信号，在 Arch ARM + KDE Plasma 6 环境下无法感知屏幕旋转；同时 `erhai-speaker-rotation.service` 启动时 systemd 用户环境尚未注入 `WAYLAND_DISPLAY`，直接调用 `kscreen-doctor -j` 会因无法加载 Qt `xcb` 插件发生 `SIGABRT` 崩溃。
+  2. **竖屏 90°/270° 路由与检测映射错误**：上游 `config.json` 的四方向路由矩阵本身已与物理扬声器拓扑（`amp_channels = [top-left, top-right, bottom-left, bottom-right]`）严格对齐（`0°: [0, 1, 2, 3]`、`90°: [1, 3, 0, 2]`、`180°: [3, 2, 1, 0]`、`270°: [2, 0, 3, 1]`）。此前下游误覆写 `config.json` 为 `[3, 1, 2, 0]` / `[0, 2, 1, 3]` 且在 `erhai-speaker-rotation` 中将 KScreen（`Left=2` 与 `Right=8`）和 `SensorProxy`（`left-up` 与 `right-up`）的 90°/270° 映射写反，导致竖屏时左右声道翻转。
 * **修复方案**：
-  1. **修正路由矩阵**：
-     在 [config.json](../packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json) 中对 90° 与 270° 路由矩阵进行前后声道对调修正（保持左右方位不变）：
-     - `0°`（横屏）：`[0, 1, 2, 3]`（上：FL/FR，下：RL/RR，左：FL/RL，右：FR/RR）
-     - `90°`（竖屏）：修正为 **`[3, 1, 2, 0]`**（上：FL/FR，下：RL/RR，左：FL/RL，右：FR/RR）
-     - `180°`（倒置横屏）：保持 `[3, 2, 1, 0]`
-     - `270°`（反向竖屏）：修正为 **`[0, 2, 1, 3]`**（上：FL/FR，下：RL/RR，左：FL/RL，右：FR/RR）
-  2. **KDE Plasma 6 多后端检测与容错支持**：
-     在 [erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation) 中增加对 `kscreen-doctor -j` 及 `net.hadess.SensorProxy`（加速度计方位变化通知）的监听与支持，并在 `set_matrix` 中增加针对 PipeWire 服务重启期间 `pw-dump` 瞬态空输出的安全防护。
+  1. **恢复使用上游 `config.json`**：
+     移除下游对 `config.json` 的覆写，直接沿用上游 `onepluspad-2pro-mainline` 的物理路由矩阵（`0°: [0, 1, 2, 3]`、`90°: [1, 3, 0, 2]`、`180°: [3, 2, 1, 0]`、`270°: [2, 0, 3, 1]`）。
+  2. **KDE Plasma 6 多后端检测、Wayland Socket 自动发现与延迟重同步**：
+     在 [erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation) 中：
+     - 优先使用已有 `WAYLAND_DISPLAY`/`DISPLAY`，若缺失则自动扫描 `$XDG_RUNTIME_DIR/wayland-*` Unix socket 并设置 `QT_QPA_PLATFORM=wayland`，无可用显示后端时安全跳过 `kscreen-doctor` 避免 Qt6 `SIGABRT`。
+     - `kscreen-doctor -j` 优先匹配内置面板（`type == 7` 或 `DSI-`/`eDP-`/`LVDS-`）并修正映射为 `{1: 0, 2: 1, 4: 2, 8: 3}`（`normal=1 -> 0°`, `left=2 -> 90°`, `inverted=4 -> 180°`, `right=8 -> 270°`）；`net.hadess.SensorProxy` 回退映射修正为 `{"normal": 0, "left-up": 1, "bottom-up": 2, "right-up": 3}`。
+     - 收到 `AccelerometerOrientation` 变更信号时除立即更新外，额外安排 300 ms 延迟复检以确保 KWin 完成旋转应用后由 `kscreen-doctor -j` 读到最新状态，并在 `set_matrix()` 中保留 PipeWire 重启期间 `pw-dump` 瞬态空输出的容错防护。
   3. **用户服务全局自动启用**：
      在 [erhai-audio.install](../packaging/install-scripts/erhai-audio.install) 的 `post_install()`/`pre_remove()` 中补充 `systemctl --global enable/disable erhai-speaker-rotation.service`，修复 Arch 下 `pacman -U` 安装后未创建用户全局启用链接导致开机不自启的问题。
 
@@ -169,8 +168,7 @@
   - 笔身侧键 hwdb 键位重映射（`KEY_F21 -> KEY_F19`）：[packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb)
   - 安装钩子脚本：[packaging/install-scripts/erhai-device-support.install](../packaging/install-scripts/erhai-device-support.install)
 * **音频与旋转扬声器**：
-  - 扬声器多声道定向矩阵配置文件：[packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json](../packaging/erhai-audio/tree/usr/share/erhai-audio/speaker-rotation/config.json)
-  - 旋转监听守护进程脚本：[packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation)
+  - 旋转监听守护进程脚本（KDE KScreen/SensorProxy 适配）：[packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation)
   - 用户系统服务预设：[packaging/erhai-audio/tree/usr/lib/systemd/user-preset/50-erhai-audio.preset](../packaging/erhai-audio/tree/usr/lib/systemd/user-preset/50-erhai-audio.preset)
   - 安装钩子脚本：[packaging/install-scripts/erhai-audio.install](../packaging/install-scripts/erhai-audio.install)
 * **启动与引导层**：
