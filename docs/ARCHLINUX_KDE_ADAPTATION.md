@@ -1,12 +1,12 @@
 # OnePlus Pad 2 Pro (`erhai`) 适配 Arch Linux ARM + KDE Plasma 差异与架构报告
 
-本报告系统性归纳整理了本项目为在 **一加平板 2 Pro（OnePlus Pad 2 Pro / 研发代号 `erhai` / 型号 OPD2413 / 高通骁龙 8 至尊版 SM8750P）** 上适配 **Arch Linux ARM（aarch64）+ KDE Plasma 6（Wayland）** 所实施的工程架构改造与变更，详细对比了与上游基础项目（[onepluspad-2pro-mainline](https://github.com/yzddmr6/onepluspad-2pro-mainline) `v1.0.1`，基于 Ubuntu 26.04 + GNOME）的关键差异。
+本报告系统性归纳整理了本项目为在 **一加平板 2 Pro（OnePlus Pad 2 Pro / 研发代号 `erhai` / 型号 OPD2413 / 高通骁龙 8 至尊版 SM8750P）** 上适配 **Arch Linux ARM（aarch64）+ KDE Plasma 6（Wayland）** 所实施的工程架构改造与变更，详细对比了与上游基础项目（[onepluspad-2pro-mainline](https://github.com/yzddmr6/onepluspad-2pro-mainline) `v1.0.2`，基于 Ubuntu 26.04 + GNOME）的关键差异。
 
 ---
 
 ## 1. 架构改造与关键差异全景
 
-| 架构层级 | 上游项目（Ubuntu + GNOME `v1.0.1`） | 本工作区（Arch Linux ARM + KDE Plasma 6） | 核心技术差异与适配原因 |
+| 架构层级 | 上游项目（Ubuntu + GNOME `v1.0.2`） | 本工作区（Arch Linux ARM + KDE Plasma 6） | 核心技术差异与适配原因 |
 |---|---|---|---|
 | **基础根文件系统** | Ubuntu 26.04 aarch64 ISO + squashfs | `ArchLinuxARM-aarch64-latest.tar.gz` 纯净 bootstrap | 切换为 Arch Linux ARM 滚动发行版，建立基于 `pacman` 与 `qemu-aarch64` binfmt 的 Arch 专属 rootfs 组装管线。 |
 | **软件包管理与格式** | Debian `.deb`（`dpkg-deb`, `dpkg-shlibdeps`） | Arch `.pkg.tar.zst`（`tools/lib/arch_pkg.py` + `pacman`） | 自研确定性 `arch_pkg.py`，生成 `.PKGINFO`、`.MTREE`（gzip）与 `.INSTALL` 生命周期脚本并校验 Arch usr-merge 约束，显式声明 Arch 包依赖。 |
@@ -18,7 +18,7 @@
 | **内核安全模块 (LSM)** | 上游 `linux-sm8750`（自 v0.12.2/v1.0.0 起已合并 Landlock） | 直接复用上游已启用的 Landlock + AppArmor 配置 | 满足 Arch `pacman` 沙箱对 `CONFIG_SECURITY_LANDLOCK=y` 的强需求，无需额外下游内核配置补丁。 |
 | **系统更新提醒** | 基于 APT 与 `dpkg --compare-versions` | 基于 ALPM `vercmp` 与 Python 回退 | 将版本比较与 `xdg-desktop-portal-kde` 通知适配 Arch 滚动更新特性。 |
 | **音频与旋转扬声器** | Mutter DBus 监听 | 6 功放/WCD9390 链路补丁 + 竖屏 90°/270° 修正 + KDE KScreen / SensorProxy 旋转监听 | 修正上游 ASoC `devm_kzalloc_flex` 回归与无耳机孔 jack 报错；修正竖屏矩阵前后声道颠倒并适配 KDE 旋转事件。 |
-| **手写笔（OnePlus Pencil 2）** | 上游 `cps8601` / `nt36536` / `erhai-pen` | 对齐原厂 `cps8601`、`nt36536` Type5 与全生命周期 `erhai-pen-connect` + 侧键 hwdb | 消除 75Hz 中断风暴、修正 `sleep_gpiod` / 16 位 EPT / `hboost` 降压 / 唤醒 FSK；启用 `bluetoothd --experimental` 完成 GATT 握手与电量轮询，并重映射侧键 `KEY_F21 -> KEY_F19`。 |
+| **手写笔（OnePlus Pencil 2）** | 上游 `cps8601` / `nt36536` / `erhai-pen` | 对齐原厂 `cps8601`（`0003`–`0006`）、`nt36536` Type5（`0007`）与全生命周期 `erhai-pen-connect` + 侧键 hwdb | 修正 `wake FSK` `BIT(5)`、7 V `hboost` 回落与 uevent、16 位 `CHG_STATUS` EPT、满电停充与 Type 5 `0x18`；启用 `bluetoothd --experimental` 完成回调链式 GATT 握手与 Hall 通知，并重映射侧键 `KEY_F21 -> KEY_F18`（`XF86Launch9`）。 |
 | **双系统分区与安装工具** | 仅 512 GB 分区表 + Debian 宿主机 `dpkg-deb` | 兼容 **256 GB 与 512 GB** 机型 + `bsdtar` 后备解包 | [prepare-dualboot.py](../tools/prepare-dualboot.py) 自动识别 256/512 GB UFS；[install_tools.py](../tools/lib/install_tools.py) 合入 `bsdtar` 解包与 `-Wl,-rpath-link` 支持 Arch 宿主机。 |
 | **双系统切换兼容性** | 内核三元组 + KernelSU/Magisk 模块 | **保持 100% 协议兼容** | 保留 `/var/lib/erhai/switch/` 结构与 `erhai.boot=mainline` 传参，无须修改 Android 侧分区及 KernelSU 切换脚本。 |
 
@@ -70,7 +70,7 @@
 ## 3. 持续维护项与构建边界
 
 1. **下游内核补丁随上游同步维护**：
-   - 目前 [patches/kernel/](../patches/kernel) 中保留的 5 个内核补丁（HDMI Codec 空指针保护、ASoC `devm_kzalloc_flex` 与 Erhai 声卡适配、`cps8601` 唤醒/校准/休眠/EPT/降压对齐、`nt36536` Type5 主动笔扫描与灵敏度）均已验证可干净应用于当前 `v1.0.1` 基线内核提交 `923afcd8b90b`。后续上游 `linux-sm8750` 升级内核版本时，需复核这些补丁是否已被上游吸收或需要顺延变基。
+   - 目前 [patches/kernel/](../patches/kernel) 中保留的 4 个内核补丁（HDMI Codec 空指针保护、`cps8601` Q-cali/16 位 EPT/hboost 降压/BIT(5) 唤醒 FSK 对齐、ASoC `devm_kzalloc_flex` 与 Erhai 声卡适配、`nt36536` Type5 主动笔扫描与灵敏度）均已变基并合并上游 `v1.0.2` 修复，验证可干净应用于当前 `v1.0.2` 基线内核提交 `e87020348141`。后续上游 `linux-sm8750` 升级内核版本时，需复核这些补丁是否已被上游吸收或需要顺延变基。
 2. **宿主机共享库兼容**：
    - 上游 `kernel/rust-toolchain.json` 钉死的 Ubuntu `libllvm18` 依赖 `libxml2.so.2`；在较新 Arch Linux 主机上，需安装 `libxml2-legacy`（`tools/prepare-inputs.py` 亦会在缺失时自动检测提示或复用缓存 `libxml2_*.deb`）。
 

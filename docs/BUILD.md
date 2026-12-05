@@ -1,12 +1,12 @@
 # Arch Linux ARM + KDE Plasma 6 构建指南
 
-本文档说明如何在 Linux（Arch Linux x86_64 推荐）主机上，基于同级上游仓库 `../onepluspad-2pro-mainline`（当前基线 **`v1.0.1`**）构建适用于一加平板 2 Pro（OPD2413 / `erhai`）的 Arch Linux ARM + KDE Plasma 6 软件包、启动镜像及根文件系统。
+本文档说明如何在 Linux（Arch Linux x86_64 推荐）主机上，基于同级上游仓库 `../onepluspad-2pro-mainline`（当前基线 **`v1.0.2`**）构建适用于一加平板 2 Pro（OPD2413 / `erhai`）的 Arch Linux ARM + KDE Plasma 6 软件包、启动镜像及根文件系统。
 
 ## 1. 主机环境依赖
 
 - Git、Python 3.11+、GNU Make、Bash、M4、`alsa-utils`（`alsatplg`）
 - Cross 工具链：`aarch64-linux-gnu-gcc`、`aarch64-linux-gnu-binutils`
-- 内核构建依赖：`bc`、`bison`、`flex`、`openssl`、`libelf`、`kmod`、`dtc`、`libxml2-legacy`（供上游钉死的 LLVM 18 / `bindgen` 动态链接使用）、`ccache`（可选）
+- 内核构建依赖：`bc`、`bison`、`flex`、`openssl`、`libelf`、`kmod`、`dtc`、`pahole`（上游 `v1.0.2` 启用 BTF 类型信息生成必需）、`libxml2-legacy`（供上游钉死的 LLVM 18 / `bindgen` 动态链接使用）、`ccache`（可选）
 - 打包与编译：`meson`、`ninja`、`patch`、`pkgconf`、`python-mako`、`python-yaml`、`glslang`、`zstd`、`libarchive`（`bsdtar`）、`squashfs-tools`、`e2fsprogs`
 - ARM64 用户态执行（构建 `erhai-sensors` 与装配 `rootfs.squashfs` 必需）：
   - `qemu-user-static` 与 `qemu-user-static-binfmt`（确保 `/proc/sys/fs/binfmt_misc/qemu-aarch64` 已注册）
@@ -17,7 +17,7 @@
 
 ```sh
 sudo pacman -S --needed git python base-devel bc bison flex openssl libelf kmod dtc \
-  libxml2-legacy m4 alsa-utils meson ninja patch pkgconf python-mako python-yaml \
+  pahole libxml2-legacy m4 alsa-utils meson ninja patch pkgconf python-mako python-yaml \
   glslang zstd libarchive squashfs-tools e2fsprogs aarch64-linux-gnu-gcc \
   qemu-user-static qemu-user-static-binfmt podman android-tools
 sudo systemctl restart systemd-binfmt
@@ -32,7 +32,7 @@ erhai-linux/
   onepluspad-2pro-mainline/      # 上游仓库（保持 main 干净）
   onepluspad-2pro-archlinuxarm/  # 本仓库
     kernel/linux/                # 按上游 kernel/source.json 钉死提交并应用 patches/kernel/*.patch 的内核源码
-    patches/kernel/              # 仅保留内核补丁（0001-0005）
+    patches/kernel/              # 仅保留内核补丁（0001-0004）
     cache/                       # 下载与解包的构建缓存（含 tools/rust-toolchain）
     out/                         # 构建产物
 ```
@@ -45,7 +45,7 @@ git clone --filter=blob:none https://github.com/yzddmr6/linux-sm8750.git kernel/
 kernel_commit=$(python3 -c 'import json; print(json.load(open("../onepluspad-2pro-mainline/kernel/source.json"))["kernel"]["commit"])')
 git -C kernel/linux checkout "$kernel_commit"
 
-# 应用本仓库 patches/kernel/ 下的全部内核补丁（0001-0005）
+# 应用本仓库 patches/kernel/ 下的全部内核补丁（0001-0004）
 git -C kernel/linux am "$PWD"/patches/kernel/*.patch
 
 # 准备基础工具、原厂启动输入与 Rust 内核工具链；加上 --desktop 同时下载并校验 ArchLinuxARM-aarch64-latest.tar.gz

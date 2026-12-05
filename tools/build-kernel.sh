@@ -20,4 +20,11 @@ if [[ -d "$rust_root" ]]; then
 	export PATH="$rust_root/bin:$PATH"
 fi
 
+pahole_root="$ERHAI_WORKSPACE/cache/tools/pahole"
+[[ -d "$pahole_root" ]] || pahole_root="$repo/cache/tools/pahole"
+if [[ -d "$pahole_root/usr/bin" ]]; then
+	export LD_LIBRARY_PATH="$pahole_root/usr/lib:${LD_LIBRARY_PATH:-}"
+	export PATH="$pahole_root/usr/bin:$PATH"
+fi
+
 exec "$upstream/tools/build-kernel.sh" "$@"

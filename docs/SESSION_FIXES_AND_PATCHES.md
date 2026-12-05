@@ -3,8 +3,8 @@
 本文档系统性记录针对 **一加平板 2 Pro（OPD2413 / 高通 SM8750P）** 移植并适配 **Arch Linux ARM + KDE Plasma 6 (Wayland)** 过程中，**由本移植项目独立排查、开发与维护**的全部关键故障修复、内核驱动补丁及用户空间策略文件。
 
 > [!NOTE]
-> - 本文档仅收录本移植项目（`onepluspad-2pro-archlinuxarm`）针对 Arch Linux ARM 与 KDE Plasma 6 桌面环境所做的专属修复与补丁；来自上游项目（`onepluspad-2pro-mainline`，当前对齐 **`v1.0.1`**）的原生功能或常规更新内容不在此重复记录。
-> - `patches/` 目录**仅保留面向 `kernel/linux` 的内核补丁**（`patches/kernel/0001`–`0005`）；其余构建工具、initramfs 与用户空间脚本修改均已直接合入本仓库文件。
+> - 本文档仅收录本移植项目（`onepluspad-2pro-archlinuxarm`）针对 Arch Linux ARM 与 KDE Plasma 6 桌面环境所做的专属修复与补丁；来自上游项目（`onepluspad-2pro-mainline`，当前对齐 **`v1.0.2`**）的原生功能或常规更新内容不在此重复记录。
+> - `patches/` 目录**仅保留面向 `kernel/linux` 的内核补丁**（`patches/kernel/0001`–`0004`）；其余构建工具、initramfs 与用户空间脚本修改均已直接合入本仓库文件。
 
 ---
 
@@ -17,9 +17,9 @@
 | **3** | Pacman 无法运作：`restricting filesystem access failed because landlock is not supported by the kernel!` | 原上游内核未默认启用 Landlock LSM（注：上游自 v0.12.2/v1.0.0 `linux-sm8750` 起已内置启用 Landlock） | `arch/arm64/configs/sm8750-snap.config` | **上游已合并（下游补丁已移除）** |
 | **4** | 系统关机或重启卡死在 `shutdown[1]: Shutting down / Rebooting`，需强制长按按键关机 | 关机时内核解绑声卡及 HDMI codec 驱动，`hdmi-codec.c` 中发生空指针解引用崩溃（Kernel Oops），阻断关机流程 | `sound/soc/codecs/hdmi-codec.c` | **已解决（内核补丁 0001）**<br>[0001-ASoC-hdmi-codec-guard-against-NULL-card-dapm-during-.patch](../patches/kernel/0001-ASoC-hdmi-codec-guard-against-NULL-card-dapm-during-.patch) |
 | **5** | 板载扬声器（6 功放）与麦克风完全无法出声及录音，`aplay -l` 列表为空 | **Linux 6.14/7.4 ASoC 核心层上游严重回归**：`devm_kzalloc_flex` 导致 `rtd->num_components` 预置，所有 DAI Link 探测时循环立即退出（0 components probed），致使拓扑固件与功放未加载；叠加平板无 3.5mm 耳机孔导致 jack 报错中断 | `sound/soc/soc-core.c`<br>`sound/soc/qcom/common.c`<br>`sound/soc/qcom/sc8280xp.c`<br>`arch/arm64/boot/dts/qcom/sm8750-erhai.dts` | **已解决（内核补丁 0003）**<br>[0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch](../patches/kernel/0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch) |
-| **6** | 手写笔充电芯片初始化校验与摘笔唤醒基础设施 | 初始化阶段触发 Q-cali 校准，摘笔时预留 wake FSK 入口，并为 GPIO 172 配置上拉 pinctrl | `drivers/power/supply/cps8601.c`<br>`arch/arm64/boot/dts/qcom/sm8750-erhai.dts` | **已解决（内核补丁 0002）**<br>[0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch](../patches/kernel/0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch) |
+| **6** | 手写笔充电芯片 `wake FSK`、7V 降压/uevent、16 位 EPT 与满电停充（`0003`–`0006`） | 上游 `v1.0.2` 已吸收 GPIO 172 pinctrl、原厂上电时序与 `sleep_gpiod` 释放，但仍误用关断式 `wake FSK`、`RX_DETACH` 未回落 `7 V` 也不触发 uevent、`0x3e` 仅 8 位读取且满电未停充 | `drivers/power/supply/cps8601.c` | **已解决（内核补丁 0003–0006，对应 upstream PR #16）**<br>[0003-power-supply-cps8601-fix-wake-FSK-command-register.patch](../patches/kernel/0003-power-supply-cps8601-fix-wake-FSK-command-register.patch)<br>[0004-power-supply-cps8601-restore-7-V-rail-and-emit-ueven.patch](../patches/kernel/0004-power-supply-cps8601-restore-7-V-rail-and-emit-ueven.patch)<br>[0005-power-supply-cps8601-read-16-bit-CHG_STATUS-and-hand.patch](../patches/kernel/0005-power-supply-cps8601-read-16-bit-CHG_STATUS-and-hand.patch)<br>[0006-power-supply-cps8601-inhibit-charging-at-full-SOC.patch](../patches/kernel/0006-power-supply-cps8601-inhibit-charging-at-full-SOC.patch) |
 | **7** | 旋转扬声器竖屏模式（90°/270°）声道翻转与 KDE 桌面环境旋转未联动 | 原服务仅监听 GNOME Mutter DBus，未适配 KDE KScreen 与 SensorProxy；此前下游误覆写 `config.json` 并反转了 KScreen/SensorProxy 的 90°/270° 映射，且用户服务缺少 `WAYLAND_DISPLAY` 导致 `kscreen-doctor` 崩溃 | `erhai-audio` | **已解决（已合入本仓库）**<br>[erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation) |
-| **8** | 一加手写笔 2（OnePlus Pencil 2）停放唤醒失效、BLE 自动连接、侧键及满电/EPT 功耗异常 | 1) 摘笔 `wake_fsk` 误触 MCU 关断序列并无条件触发 EPT；`sleep_gpiod` 未在 init 后拉低且 `0x3e` 误按 8 位读取导致 EPT 76Hz 死循环；满电后 `hboost` 未降回 7V<br>2) 手写笔广播含 `AD flags = 0x04` 导致 `StartDiscovery` 找不到；缺少 GATT 握手及周期电量轮询<br>3) 侧键 `KEY_F21` 与 KDE 触控板切换热键冲突 | `drivers/power/supply/cps8601.c`<br>`drivers/input/touchscreen/nt36536/`<br>`erhai-device-support` | **已解决（已实机验证）**<br>[0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch](../patches/kernel/0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch)<br>[0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch](../patches/kernel/0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch)<br>[erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)<br>[90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb) |
+| **8** | 一加手写笔 2（OnePlus Pencil 2）停放唤醒失效、BLE 自动连接、侧键及满电/EPT 功耗异常 | 1) 上游 `wake_fsk` 仍误触 `0x4b/0x4c/BIT(4)` 关断序列；`0x3e` 仍按 8 位读取导致 EPT 无法识别与恢复；满电后未停充且 `hboost` 未降回 7V<br>2) 手写笔广播含 `AD flags = 0x04` 导致 `StartDiscovery` 找不到；缺少 GATT 握手与 Hall 帧同步<br>3) 侧键 `KEY_F21` 与桌面触控板切换热键冲突 | `drivers/power/supply/cps8601.c`<br>`drivers/input/touchscreen/nt36536/`<br>`erhai-device-support` | **已解决（补丁 0003–0007 + PR #39/#40 对齐）**<br>[0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch](../patches/kernel/0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch)<br>[erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)<br>[90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb) |
 
 ---
 
@@ -74,16 +74,18 @@
   2. **高通音频助手修复**：在 `sound/soc/qcom/common.c` 中，当 jack 设置失败时打印警告并返回 0（非致命），允许无耳机孔的平板配置正常运行；
   3. **机器驱动适配**：在 `sound/soc/qcom/sc8280xp.c` 中新增 `erhai_priv_data`（设置 `.wcd_jack = false`），并匹配兼容节点 `"qcom,sm8750-erhai-sndcard"`；
   4. **设备树更新**：在 `arch/arm64/boot/dts/qcom/sm8750-erhai.dts` 中加入该兼容项。
-* **对应补丁**：[0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch](../patches/kernel/0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch)。
+* **对应补丁**：[0002-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch](../patches/kernel/0002-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch)。
 
-### 2.6 手写笔充电芯片驱动初始化与中断唤醒（CPS8601 驱动与 DTS 基础修复）
+### 2.6 手写笔充电芯片唤醒、7 V 回落、16 位 EPT 与满电停充（CPS8601 驱动对齐）
 
-* **故障原因**：
-  一加手写笔（OnePlus Pencil 2）采用 CPS8601 无线充电控制芯片。设备开机时缺少 Q-cali 品质因子校准支持，设备树中未为 `pen-charger@41` 分配 GPIO 172 中断 pinctrl 引脚配置，导致开漏中断线被外部拉低锁死，磁吸/脱离事件无法触发中断。
-* **修复方案**：
-  1. 在 `drivers/power/supply/cps8601.c` 中添加 Q-cali 首次校准调用；
-  2. 在 `arch/arm64/boot/dts/qcom/sm8750-erhai.dts` 中增加 `wls_charge_int_default` pinctrl 引脚定义（配置上拉及 2mA 驱动能力），并绑定到 `pen-charger@41`。
-* **对应补丁**：[0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch](../patches/kernel/0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch) 与后续对齐补丁 [0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch](../patches/kernel/0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch)。
+* **上游 `v1.0.2` 已吸收部分**：
+  上游在 `v1.0.2`（`linux-sm8750` `158aae032479`）中已合并：1）`sm8750-erhai.dts` 的 `pen_charger_int_default`（GPIO 172 上拉 pinctrl）；2）`cps8601_power_on()` 按原厂顺序先拉高 `sleep_gpiod` 再拉高 `sw_en_gpiod`；3）读 Chip ID 前先执行 `cps8601_fw_check()` 并缓存固件镜像；4）`cps8601_q_cali()` 改用 `sleep_gpiod` 唤醒而非驱动 `int_gpiod`；5）`init_work` 尾部释放 `sleep_gpiod = 0` 并执行 `cps8601_hw_reset()`；6）`hboost` 检查 ADSP `ret_code == 0`。
+* **上游仍缺失并由本仓库补丁 `0003`–`0006`（对应 upstream PR #16）修复的部分**：
+  1. `0003`：在 `cps8601_send_wake_fsk()` 中改用 `regmap_write_bits(CTRL 0x0b, CPS8601_CMD_WAKE_FSK = BIT(5))` 替代锁死 MCU 的 `0x4b=0x1f / 0x4c=0xac / BIT(4)` 卸载序列；
+  2. `0004`：`RX_DETACH` 将 `hboost` 降回 `7 V`（`hboost 100`）、规范复位 GPIO、取消过期重试、先于 `RX_DETACH` 处理 `RX_FRAME`/`CHG_STATE`，在每次 `present` 跳变发送 `KOBJ_CHANGE` uevent，并统一 `READ_ONCE`/`WRITE_ONCE`；
+  3. `0005`：使用 `cps8601_read16()` 16 位读取 `CPS8601_REG_CHG_STATUS`（`0x3e`）识别 `0x0ec0` 高字节 EPT 故障位并在 `RX_DETACH` 释放 `off_state_gpiod` 前发 wake FSK；
+  4. `0006`：`present` 在位且 `pen_soc >= 100` 时拉高 `off_state_gpiod` 抑制充电（维持 `10 V` 升压直至取笔）并去重 `pen full` 日志。
+* **对应补丁**：[0003](../patches/kernel/0003-power-supply-cps8601-fix-wake-FSK-command-register.patch)、[0004](../patches/kernel/0004-power-supply-cps8601-restore-7-V-rail-and-emit-ueven.patch)、[0005](../patches/kernel/0005-power-supply-cps8601-read-16-bit-CHG_STATUS-and-hand.patch)、[0006](../patches/kernel/0006-power-supply-cps8601-inhibit-charging-at-full-SOC.patch)。
 
 ### 2.7 旋转扬声器 KDE Plasma 6 桌面适配与竖屏声道映射对齐
 
@@ -106,18 +108,18 @@
 通过抓包与反汇编原厂 Android `oplus_wireless_pen.ko` 及 `OplusStylusService`，将 Linux 内核驱动与用户态服务对齐如下（详见 [STYLUS_ANALYSIS_AND_FIXES.md](STYLUS_ANALYSIS_AND_FIXES.md)）：
 
 * **故障原因与修复方案**：
-  1. **`cps8601` 无线充电芯片驱动对齐（[0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch](../patches/kernel/0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch)）**：
-     - **唤醒 FSK 序列修正**：移除 `cps8601_send_wake_fsk()` 中会锁死 MCU 的 `0x4b=0x1f / 0x4c=0xac / BIT(4)` 关机序列，改为与原厂一致的 `CTRL(0x0b) |= BIT(5)` 读改写，且仅在 EPT 故障恢复摘笔时发送。
-     - **初始化后释放 `sleep_gpiod`（TLMM 106）**：原厂 `init_work_func` 在就绪后将 `GP_0`（`sleep_gpiod`）拉低为 `0`，此前驱动未拉低导致 MCU 永久强制唤醒，造成满电后残留 ~1W 功耗与 `EPT 0x200` 高频死循环。
-     - **16 位 EPT 检测与自动恢复**：将 `CPS8601_REG_CHG_STATUS`（`0x3e`）由 8 位读取修正为 16 位读取，正确识别 `0x0200`/`0x0800` 等故障掩码（`0x0ec0`）；触发 EPT 时拉高 `off_state_gpiod` 并安排 `ept_recover_work` 在脱磁空闲后重武装扫描。
-     - **满电停充与降压**：`pen_soc >= 100` 时置位 `off_state_gpiod = 1` 切断 TX 充电、`cps8601_attach_work()` 将 `hboost` 从 `160`（10V）降回 `100`（7V），并去重 `pen full` 日志；`RX_ATTACH`/`RX_DETACH` 正确更新 `present`、`pen_soc`、`scan_gpiod` 与 uevent 通知。
+  1. **`cps8601` 无线充电芯片驱动对齐（`0003`–`0006`）**：
+     - **唤醒 FSK 序列修正（`0003`）**：移除 `cps8601_send_wake_fsk()` 中会锁死 MCU 的 `0x4b=0x1f / 0x4c=0xac / BIT(4)` 关机序列，改为 `regmap_write_bits(CTRL 0x0b, CPS8601_CMD_WAKE_FSK = BIT(5))`。
+     - **7 V 回落与 uevent 对齐（`0004`）**：`RX_DETACH` 将 `hboost` 降回 `7 V`（`hboost 100`），规范化 GPIO 复位并取消过期重试，在 `RX_FRAME`/`CHG_STATE` 后处理 `RX_DETACH`，并在每次 `present` 跳变触发 `KOBJ_CHANGE` uevent，同时用 `READ_ONCE`/`WRITE_ONCE` 序列化 `present`/`pen_soc`。
+     - **16 位 EPT 检测与恢复（`0005`）**：使用 `cps8601_read16()` 读取 16 位 `CPS8601_REG_CHG_STATUS`（`0x3e`），识别 `0x0ec0` 高字节 EPT 故障位并在 `RX_DETACH` 释放 `off_state_gpiod` 前发送 wake FSK。
+     - **满电停充（`0006`）**：`pen_soc >= 100` 时在 `present` 有效期间置位 `off_state_gpiod` 抑制充电（保持 `10 V` 升压直至取笔）并对 `pen full` 日志去重。
   2. **用户空间 BLE/GATT 守护进程（[erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)）**：
-     - 通过 [10-erhai-experimental.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/bluetooth.service.d/10-erhai-experimental.conf) 启用 `bluetoothd --experimental`，使用 `Adapter1.ConnectDevice(public)` 并在吸附休眠时触发 `wake FSK`，绕过手写笔 `AD flags = 0x04` 不可被 `StartDiscovery` 发现的问题。
-     - 自动订阅 5 组 GATT 特征（`18093046`、`180937bc`、`1809396a`、`180938ac`、`00002a19`），按顺序发送 `2c` 初始化帧及 `hall_in`（`2c 38 01 01`）/ `hall_out`（`2c 39 01 01`），并对 `2c 90` 休眠心跳与 `1809396a` 去重；增加每 120 秒读取 BAS `00002a19` 与发送 `2c 08 01 01` 的周期电量轮询（仅变化时打 INFO 日志），并通过 [10-state-dir.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/erhai-pen.service.d/10-state-dir.conf) 持久化配对 MAC。
+     - 通过 [10-erhai-experimental.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/bluetooth.service.d/10-erhai-experimental.conf) 启用 `bluetoothd --experimental`，使用 `Adapter1.ConnectDevice(..., public)`（移除 `StartDiscovery` 回退），并在吸附在位（含满电冷吸附）时触发 `wake FSK`。
+     - 在 `Paired=True` 且 `ServicesResolved=True` 后基于 `GattCharacteristic1.Flags` 通过完成回调串行订阅 4 组厂商 GATT 特征（`18093046`、`180937bc`、`1809396a`、`180938ac`）并发送 `2c` 初始化帧及 `hall_in`（`2c 38 01 01`）/ `hall_out`（`2c 39 01 01`），附带代际令牌、`Gio.Cancellable`、MAC 脱敏与保留手动断连逻辑；标准 BAS 电量交由 BlueZ / UPower 原生维护；并通过 [10-state-dir.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/erhai-pen.service.d/10-state-dir.conf)（`StateDirectoryMode=0700`、`UMask=0077`）持久化 `$STATE_DIRECTORY/address`。
   3. **笔身侧键重映射（[90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb)）**：
-     - 将 HID `0x70070` 从冲突的 `KEY_F21`（KDE 中绑定为触控板切换 `XF86TouchpadToggle`）重映射为无冲突的 `KEY_F19`。
-  4. **TDDI 触摸与主动笔扫描说明（[0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch](../patches/kernel/0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch)）**：
-     - 已将原厂 Type5 笔扫描命令 `0x18` 与灵敏度命令 `0x25 0x03` 导出为独立内核补丁并在统一内核构建中合入。
+     - 将 HID `0x70070`（`evdev:input:b0005v330Ap0001*`）从冲突的 `KEY_F21`（触发触控板切换 `XF86TouchpadToggle`）重映射为默认 XKB `inet(evdev)` 下映射为 `XF86Launch9` 且无默认热键冲突的 `KEY_F18`。
+  4. **TDDI 触摸与主动笔扫描说明（[0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch](../patches/kernel/0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch)）**：
+     - 将 `nt36536.h` 中的 `NVT_EXT_PEN_SCAN_ON` 从 Type 1 子命令 `0x10` 修正为原厂 Type 5 子命令 `0x18`。
      - **关于亮屏触发 `nvt_update_firmware`**：NT36536 为无内置 Flash 的纯 SRAM TDDI 芯片，熄屏断电复位会清空 SRAM 固件，每次 `nvt_ts_resume()` 通过 SPI 重新下发（~245 ms）为硬件强制必需步骤，与原厂驱动一致，不可移除。
 
 ---
@@ -132,14 +134,8 @@
   - 引用文件：[0001-ASoC-hdmi-codec-guard-against-NULL-card-dapm-during-.patch](../patches/kernel/0001-ASoC-hdmi-codec-guard-against-NULL-card-dapm-during-.patch)
   - 适用路径：`sound/soc/codecs/hdmi-codec.c`（DAPM card 空指针检查及移除流程保护）
 
-* **Patch 2：手写笔充电初始化校准、摘笔 FSK 入口与中断 pinctrl**：
-  - 引用文件：[0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch](../patches/kernel/0002-power-supply-cps8601-run-initial-q-cali-send-wake-FS.patch)
-  - 适用路径：
-    - `arch/arm64/boot/dts/qcom/sm8750-erhai.dts`（CPS8601 GPIO 172 中断 pinctrl 配置）
-    - `drivers/power/supply/cps8601.c`（初始化 Q-cali 校准与 wake FSK 入口）
-
-* **Patch 3：ASoC 核心层回归与音频驱动链路修复**：
-  - 引用文件：[0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch](../patches/kernel/0003-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch)
+* **Patch 2：ASoC 核心层回归与音频驱动链路修复**：
+  - 引用文件：[0002-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch](../patches/kernel/0002-ASoC-fix-component-probing-regression-and-OnePlus-Pa.patch)
   - 适用路径：
     - `sound/soc/soc-core.c`（分配后立即重置 `rtd->num_components = 0`，解决核心层探测回归）
     - `sound/soc/qcom/common.c`（容忍平板无 3.5mm 耳机孔的 jack 注册失败）
@@ -147,13 +143,13 @@
     - `arch/arm64/boot/dts/qcom/sm8750-erhai.dts`（绑定 `"qcom,sm8750-erhai-sndcard"`）
     - `sound/soc/qcom/qdsp6/q6apm.c` / `sound/soc/qcom/qdsp6/topology.c`（拓扑调试支持）
 
-* **Patch 4：`cps8601` 休眠、16 位 EPT 异常恢复、hboost 降压与唤醒 FSK 对齐（基于 Patch 2）**：
-  - 引用文件：[0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch](../patches/kernel/0004-power-supply-cps8601-align-sleep-EPT-hboost-and-wake.patch)
-  - 适用路径：`drivers/power/supply/cps8601.c`（初始化后释放 `sleep_gpiod`、16 位 EPT 检测与空闲重武装扫描、`pen_soc >= 100` 关断线圈并降 `hboost` 至 7V、`CTRL |= BIT(5)` 仅用于 EPT 摘笔唤醒）
+* **Patch 3–6：手写笔充电 `wake FSK`、`7 V` 降压/uevent、16 位 `CHG_STATUS` EPT 与满电停充**：
+  - 引用文件：[0003](../patches/kernel/0003-power-supply-cps8601-fix-wake-FSK-command-register.patch)、[0004](../patches/kernel/0004-power-supply-cps8601-restore-7-V-rail-and-emit-ueven.patch)、[0005](../patches/kernel/0005-power-supply-cps8601-read-16-bit-CHG_STATUS-and-hand.patch)、[0006](../patches/kernel/0006-power-supply-cps8601-inhibit-charging-at-full-SOC.patch)
+  - 适用路径：`drivers/power/supply/cps8601.c`（对应上游 `yzddmr6/linux-sm8750#16`）
 
-* **Patch 5：`nt36536` 原厂 Type5 主动笔扫描与灵敏度命令**：
-  - 引用文件：[0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch](../patches/kernel/0005-input-touchscreen-nt36536-use-type5-pen-scan-and-sen.patch)
-  - 适用路径：`drivers/input/touchscreen/nt36536/nt36536.c` / `drivers/input/touchscreen/nt36536/nt36536.h`（Type5 `0x18` 笔扫描命令与 `0x25 0x03` 笔灵敏度配置）
+* **Patch 7：`nt36536` 原厂 Type5 主动笔扫描子命令 `0x18`**：
+  - 引用文件：[0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch](../patches/kernel/0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch)
+  - 适用路径：`drivers/input/touchscreen/nt36536/nt36536.h`（`NVT_EXT_PEN_SCAN_ON = 0x18`，对应上游 `yzddmr6/linux-sm8750#17`）
 
 ### 3.2 直接合入本仓库的关键工具与用户空间策略文件
 
@@ -165,7 +161,7 @@
   - 手写笔蓝牙/GATT 守护进程：[packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)
   - BlueZ 实验性接口覆盖配置（`ConnectDevice`）：[packaging/erhai-device-support/tree/usr/lib/systemd/system/bluetooth.service.d/10-erhai-experimental.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/bluetooth.service.d/10-erhai-experimental.conf)
   - 守护进程状态目录声明：[packaging/erhai-device-support/tree/usr/lib/systemd/system/erhai-pen.service.d/10-state-dir.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/erhai-pen.service.d/10-state-dir.conf)
-  - 笔身侧键 hwdb 键位重映射（`KEY_F21 -> KEY_F19`）：[packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb)
+  - 笔身侧键 hwdb 键位重映射（`KEY_F21 -> KEY_F18`，`XF86Launch9`）：[packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb)
   - 安装钩子脚本：[packaging/install-scripts/erhai-device-support.install](../packaging/install-scripts/erhai-device-support.install)
 * **音频与旋转扬声器**：
   - 旋转监听守护进程脚本（KDE KScreen/SensorProxy 适配）：[packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation)

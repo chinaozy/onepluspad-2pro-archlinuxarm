@@ -1,0 +1,40 @@
+From 6ebfcd12bc0767e875981bd57f69229a0526bdb4 Mon Sep 17 00:00:00 2001
+From: chinaozy <chinaozy@outlook.com>
+Date: Sat, 5 Dec 2026 00:12:34 +0800
+Subject: [PATCH 7/7] Input: nt36536 - use Type 5 pen scan sub-command 0x18
+
+On OnePlus Pad 2 Pro with OnePlus Pencil 2 (Type 5 stylus),
+nvt_set_pen_scan(true) sends host command 0x7F with sub-command 0x10
+(the Type 1 stylus command), whereas stock oplus_bsp_tp_nt36536_noflash.ko
+(nvt_enable_pen_mode) uses sub-command 0x18 for Type 5 styluses.
+
+Update NVT_EXT_PEN_SCAN_ON from 0x10 to 0x18.
+
+Co-Authored-By: Gemini 4 Hydrogen <noreply@deepmind.google>
+Co-Authored-By: Gemini 4 Neon <noreply@deepmind.google>
+---
+ drivers/input/touchscreen/nt36536/nt36536.h | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36536.h b/drivers/input/touchscreen/nt36536/nt36536.h
+index 404a0a175a7d..3323384317af 100644
+--- a/drivers/input/touchscreen/nt36536/nt36536.h
++++ b/drivers/input/touchscreen/nt36536/nt36536.h
+@@ -197,10 +197,12 @@ typedef enum {
+ 
+ /*
+  * Extended host command and the pen scan sub-commands of the vendor module
+- * (EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_ON/OFF).
++ * (EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_OFF;
++ * oplus_bsp_tp_nt36536_noflash.ko nvt_enable_pen_mode selects 0x18 for Type 5
++ * styluses vs 0x10 for Type 1).
+  */
+ #define NVT_CMD_EXT		0x7F
+-#define NVT_EXT_PEN_SCAN_ON	0x10
++#define NVT_EXT_PEN_SCAN_ON	0x18
+ #define NVT_EXT_PEN_SCAN_OFF	0x11
+ 
+ //---SPI READ/WRITE---
+-- 
+2.56.1
+

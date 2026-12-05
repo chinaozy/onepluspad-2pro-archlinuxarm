@@ -7,7 +7,7 @@ post_install() {
         systemctl enable "$u" >/dev/null 2>&1 || true
     done
 
-    # The keyboard cover's Esc keymap ships as a hwdb entry, which lives in
+    # Keyboard cover and stylus keymaps ship as hwdb entries, which live in
     # the compiled database rather than the rules udevd watches.
     if command -v systemd-hwdb >/dev/null 2>&1; then
         systemd-hwdb update >/dev/null 2>&1 || true
@@ -20,7 +20,8 @@ post_install() {
             echo auto > "$mdss" || true
         fi
         for event in /sys/bus/hid/devices/0005:22D9:3869.*/input/input*/event* \
-            /sys/bus/hid/devices/0005:21CE:B907.*/input/input*/event*; do
+            /sys/bus/hid/devices/0005:21CE:B907.*/input/input*/event* \
+            /sys/bus/hid/devices/0005:330A:0001.*/input/input*/event*; do
             [ -e "$event/uevent" ] || continue
             udevadm trigger --action=change "$event" >/dev/null 2>&1 || true
         done
@@ -37,7 +38,11 @@ post_install() {
             systemctl restart tuned-ppd.service >/dev/null 2>&1 || true
         fi
         systemctl start erhai-bt-address-generate.service erhai-bt-address.service erhai-wifi-address-generate.service erhai-chassis.service >/dev/null 2>&1 || true
-        systemctl restart erhai-cover.service erhai-pen.service >/dev/null 2>&1 || true
+        systemctl restart erhai-cover.service >/dev/null 2>&1 || true
+        if ! pgrep -x bluetoothd >/dev/null 2>&1 || \
+           pgrep -af 'bluetoothd.*--experimental' >/dev/null 2>&1; then
+            systemctl restart erhai-pen.service >/dev/null 2>&1 || true
+        fi
         # Retire the exclusive evdev grab; KDE PowerDevil owns the power button.
         systemctl stop 'erhai-power-key@*.service' >/dev/null 2>&1 || true
     fi
@@ -65,8 +70,8 @@ pre_remove() {
 }
 
 post_remove() {
-    rm -f /var/lib/tablet-charge/behaviour 2>/dev/null || true
-    rmdir /var/lib/tablet-charge 2>/dev/null || true
+    rm -f /var/lib/tablet-charge/behaviour /var/lib/erhai-pen/address 2>/dev/null || true
+    rmdir /var/lib/tablet-charge /var/lib/erhai-pen 2>/dev/null || true
     if command -v systemd-hwdb >/dev/null 2>&1; then
         systemd-hwdb update >/dev/null 2>&1 || true
     fi

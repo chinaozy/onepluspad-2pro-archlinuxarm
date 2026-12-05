@@ -1,0 +1,56 @@
+From 077629e95a29c0d4dbd1e30e707e96d542abbc23 Mon Sep 17 00:00:00 2001
+From: chinaozy <chinaozy@outlook.com>
+Date: Sat, 5 Dec 2026 00:13:06 +0800
+Subject: [PATCH 6/7] power: supply: cps8601: inhibit charging at full SOC
+
+Continuing to charge after frame 0x28 0x17 reports pen_soc >= 100 risks
+overcharging and coil EPT faults. Guard frame 0x28 0x17 by
+READ_ONCE(chip->present), assert off_state_gpiod when pen_soc >= 100
+while keeping hboost at 10 V until RX_DETACH, log "pen full" once per
+transition, and deduplicate unchanged SOC logs.
+
+Departure from vendor cps_wls_irq_handler (+0x4cc0..0x4d14): vendor
+sets off_state = 1 unconditionally on every 0x28 0x17 frame and relies on
+rechg_work_func + BLE rx_soc to re-enable charging; because mainline
+lacks rechg_work_func, inhibiting only at soc >= 100 avoids halting a
+partial charge cycle early.
+
+Co-Authored-By: Gemini 4 Hydrogen <noreply@deepmind.google>
+Co-Authored-By: Gemini 4 Neon <noreply@deepmind.google>
+---
+ drivers/power/supply/cps8601.c | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/cps8601.c b/drivers/power/supply/cps8601.c
+index f8fde1c82504..22297a98b4a8 100644
+--- a/drivers/power/supply/cps8601.c
++++ b/drivers/power/supply/cps8601.c
+@@ -879,11 +879,20 @@ static void cps8601_handle_rx_frame(struct cps8601 *chip)
+ 	}
+ 
+ 	if (frame[0] == 0x28 && frame[1] == 0x17) {
+-		chip->pen_soc = frame[2];
+-		if (chip->pen_soc >= 100)
+-			dev_info(chip->dev, "pen full\n");
+-		else
+-			dev_info(chip->dev, "pen soc %d%%\n", chip->pen_soc);
++		int prev_soc;
++		int soc = frame[2];
++
++		if (!READ_ONCE(chip->present))
++			return;
++		prev_soc = READ_ONCE(chip->pen_soc);
++		WRITE_ONCE(chip->pen_soc, soc);
++		if (soc >= 100) {
++			gpiod_set_value(chip->off_state_gpiod, 1);
++			if (prev_soc < 100)
++				dev_info(chip->dev, "pen full\n");
++		} else if (soc != prev_soc) {
++			dev_info(chip->dev, "pen soc %d%%\n", soc);
++		}
+ 	} else if (frame[0] == 0x48) {
+ 		cps8601_pen_address(chip, frame);
+ 	}
+-- 
+2.56.1
+

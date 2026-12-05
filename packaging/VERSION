@@ -5,4 +5,4 @@
 # It is the only thing in the package version that pacman / vercmp's ordering ever reaches:
 # everything after it identifies the build, and two builds of the same release
 # never differ in it.
-1.0.1
+1.0.2
