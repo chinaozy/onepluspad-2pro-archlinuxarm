@@ -4,7 +4,7 @@
 
 > [!NOTE]
 > - 本文档仅收录本移植项目（`onepluspad-2pro-archlinuxarm`）针对 Arch Linux ARM 与 KDE Plasma 6 桌面环境所做的专属修复与补丁；来自上游项目（`onepluspad-2pro-mainline`，当前对齐 **`v1.0.2`**）的原生功能或常规更新内容不在此重复记录。
-> - `patches/` 目录**仅保留面向 `kernel/linux` 的内核补丁**（`patches/kernel/0001`–`0004`）；其余构建工具、initramfs 与用户空间脚本修改均已直接合入本仓库文件。
+> - `patches/` 目录**仅保留面向 `kernel/linux` 的内核补丁**（`patches/kernel/0001`–`0007`）；其余构建工具、initramfs 与用户空间脚本修改均已直接合入本仓库文件。
 
 ---
 
@@ -20,6 +20,7 @@
 | **6** | 手写笔充电芯片 `wake FSK`、7V 降压/uevent、16 位 EPT 与满电停充（`0003`–`0006`） | 上游 `v1.0.2` 已吸收 GPIO 172 pinctrl、原厂上电时序与 `sleep_gpiod` 释放，但仍误用关断式 `wake FSK`、`RX_DETACH` 未回落 `7 V` 也不触发 uevent、`0x3e` 仅 8 位读取且满电未停充 | `drivers/power/supply/cps8601.c` | **已解决（内核补丁 0003–0006，对应 upstream PR #16）**<br>[0003-power-supply-cps8601-fix-wake-FSK-command-register.patch](../patches/kernel/0003-power-supply-cps8601-fix-wake-FSK-command-register.patch)<br>[0004-power-supply-cps8601-restore-7-V-rail-and-emit-ueven.patch](../patches/kernel/0004-power-supply-cps8601-restore-7-V-rail-and-emit-ueven.patch)<br>[0005-power-supply-cps8601-read-16-bit-CHG_STATUS-and-hand.patch](../patches/kernel/0005-power-supply-cps8601-read-16-bit-CHG_STATUS-and-hand.patch)<br>[0006-power-supply-cps8601-inhibit-charging-at-full-SOC.patch](../patches/kernel/0006-power-supply-cps8601-inhibit-charging-at-full-SOC.patch) |
 | **7** | 旋转扬声器竖屏模式（90°/270°）声道翻转与 KDE 桌面环境旋转未联动 | 原服务仅监听 GNOME Mutter DBus，未适配 KDE KScreen 与 SensorProxy；此前下游误覆写 `config.json` 并反转了 KScreen/SensorProxy 的 90°/270° 映射，且用户服务缺少 `WAYLAND_DISPLAY` 导致 `kscreen-doctor` 崩溃 | `erhai-audio` | **已解决（已合入本仓库）**<br>[erhai-speaker-rotation](../packaging/erhai-audio/tree/usr/libexec/erhai-speaker-rotation) |
 | **8** | 一加手写笔 2（OnePlus Pencil 2）停放唤醒失效、BLE 自动连接、侧键及满电/EPT 功耗异常 | 1) 上游 `wake_fsk` 仍误触 `0x4b/0x4c/BIT(4)` 关断序列；`0x3e` 仍按 8 位读取导致 EPT 无法识别与恢复；满电后未停充且 `hboost` 未降回 7V<br>2) 手写笔广播含 `AD flags = 0x04` 导致 `StartDiscovery` 找不到；缺少 GATT 握手与 Hall 帧同步<br>3) 侧键 `KEY_F21` 与桌面触控板切换热键冲突 | `drivers/power/supply/cps8601.c`<br>`drivers/input/touchscreen/nt36536/`<br>`erhai-device-support` | **已解决（补丁 0003–0007 + PR #39/#40 对齐）**<br>[0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch](../patches/kernel/0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch)<br>[erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)<br>[90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb) |
+| **9** | “后摄对焦相机”（`erhai-focus-camera`）无法启动，提示 `无组件“libcamerasrc”` | `packaging/arch-desktop/source.json` 与 `erhai-device-support` 依赖清单缺少 GStreamer `gst-plugin-libcamera` 与 `gst-plugin-gtk4`（仅列出了 `gst-plugin-gtk` 且将 `python-numpy`/`gst-python`/`gtk4`/`libcamera` 置于 `optdepends`） | `packaging/arch-desktop/source.json`<br>`tools/build-pkgs.py` | **已解决（已合入本仓库）**<br>[source.json](../packaging/arch-desktop/source.json)<br>[build-pkgs.py](../tools/build-pkgs.py) |
 
 ---
 
@@ -122,6 +123,15 @@
      - 将 `nt36536.h` 中的 `NVT_EXT_PEN_SCAN_ON` 从 Type 1 子命令 `0x10` 修正为原厂 Type 5 子命令 `0x18`。
      - **关于亮屏触发 `nvt_update_firmware`**：NT36536 为无内置 Flash 的纯 SRAM TDDI 芯片，熄屏断电复位会清空 SRAM 固件，每次 `nvt_ts_resume()` 通过 SPI 重新下发（~245 ms）为硬件强制必需步骤，与原厂驱动一致，不可移除。
 
+### 2.9 “后摄对焦相机”（`erhai-focus-camera`）缺少 `libcamerasrc` 插件修复
+
+* **故障原因**：
+  `erhai-focus-camera` 依赖 GStreamer `libcamerasrc`（来自 `gst-plugin-libcamera`）与 `gtk4paintablesink`（来自 `gst-plugin-gtk4`）。在 Arch Linux ARM 打包清单中，`packaging/arch-desktop/source.json` 仅列出了 `gst-plugin-gtk` 而缺少 `gst-plugin-libcamera` 与 `gst-plugin-gtk4`，同时 `tools/build-pkgs.py` 将 `python-numpy`、`gst-python`、`gtk4`、`libcamera` 放在 `erhai-device-support` 的 `optdepends` 中，导致安装后运行“后摄对焦相机”报错 `无组件“libcamerasrc”`。
+* **修复方案**：
+  1. 在 [source.json](../packaging/arch-desktop/source.json) 的 `packages` 列表中补充 `"gst-plugin-libcamera"` 与 `"gst-plugin-gtk4"`；
+  2. 在 [build-pkgs.py](../tools/build-pkgs.py) 中将 `'python-numpy'`、`'gst-python'`、`'gtk4'`、`'libcamera'`、`'gst-plugin-libcamera'`、`'gst-plugin-gtk4'` 纳入 `erhai-device-support` 的强制 `depends`；
+  3. 在 [test_arch_pkg.py](../tests/test_arch_pkg.py) 与 [test_arch_rootfs_and_boot.py](../tests/test_arch_rootfs_and_boot.py) 中增加对应依赖与镜像清单断言。
+
 ---
 
 ## 3. 本移植项目补丁与关键修改文件清单
@@ -170,3 +180,5 @@
 * **启动与引导层**：
   - 引导校验修复：[initramfs/root-fsck](../initramfs/root-fsck)
   - Arch 调试包注入与长会话支持：[initramfs/init-ncm](../initramfs/init-ncm)
+* **相机与多媒体适配**：
+  - Arch 桌面包清单与 `erhai-device-support` 相机依赖修复：[packaging/arch-desktop/source.json](../packaging/arch-desktop/source.json)、[tools/build-pkgs.py](../tools/build-pkgs.py)

@@ -95,6 +95,16 @@ class ArchPkgTest(unittest.TestCase):
                 self.assertNotIn('/usr/sbin/', files, f'{pkg.name} must not ship /usr/sbin/')
 
             support = next(out.glob('erhai-device-support-*.pkg.tar.zst'))
+            support_info = subprocess.check_output(['pacman', '-Qpi', str(support)], text=True)
+            for dep in (
+                'python-numpy',
+                'gst-python',
+                'gtk4',
+                'libcamera',
+                'gst-plugin-libcamera',
+                'gst-plugin-gtk4',
+            ):
+                self.assertIn(dep, support_info)
             support_files = subprocess.check_output(['pacman', '-Qpl', str(support)], text=True)
             for expected in (
                 '/usr/bin/erhai-cover',

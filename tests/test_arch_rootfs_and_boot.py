@@ -193,6 +193,14 @@ class ArchRootfsAndBootTest(unittest.TestCase):
         ).strip()
         self.assertEqual(Path(resolved), (REPO / 'tools/lib/install_tools.py').resolve())
 
+    def test_desktop_source_includes_camera_gstreamer_plugins(self):
+        import json
+
+        data = json.loads((REPO / 'packaging/arch-desktop/source.json').read_text())
+        packages = set(data['packages'])
+        self.assertIn('gst-plugin-libcamera', packages)
+        self.assertIn('gst-plugin-gtk4', packages)
+
 
 if __name__ == '__main__':
     unittest.main()
