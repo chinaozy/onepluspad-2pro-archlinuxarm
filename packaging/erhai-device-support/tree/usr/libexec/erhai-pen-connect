@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Connect and initialize the docked OnePlus Pencil over BlueZ. BlueZ owns HID and BAS."""
+"""Connect docked OnePlus/OPPO styli over BlueZ, init GATT, and sync nt36536 pen_type."""
 import logging
 import os
 from pathlib import Path
@@ -17,34 +17,33 @@ OBJMGR = 'org.freedesktop.DBus.ObjectManager'
 PROPS = 'org.freedesktop.DBus.Properties'
 
 DRIVER = Path('/sys/bus/i2c/drivers/cps8601-pen-charger')
-STATE_ADDR_PATH = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/erhai-pen')) / 'address'
+TOUCH_DRIVER = Path('/sys/bus/spi/drivers/nt36536')
+STATE_DIR = Path(os.environ.get('STATE_DIRECTORY', '/var/lib/erhai-pen'))
+STATE_ADDR_PATH = STATE_DIR / 'address'
+STATE_PEN_TYPE_PATH = STATE_DIR / 'pen_type'
 
 UUID_INTERFACE_COM = '18093046-2a69-11ec-8d3d-0242ac130003'
-UUID_BTN_EVENT = '180938ac-2a69-11ec-8d3d-0242ac130003'
-UUID_BAT_CHANGE = '180937bc-2a69-11ec-8d3d-0242ac130003'
-UUID_CHG_STATE = '1809396a-2a69-11ec-8d3d-0242ac130003'
 
-NOTIFY_UUIDS = (
-    UUID_INTERFACE_COM,
-    UUID_BAT_CHANGE,
-    UUID_CHG_STATE,
-    UUID_BTN_EVENT,
-)
-
-# Proprietary startup commands sent over 18093046 after GATT resolution so the
-# stylus activates reporting/sleep sync and accepts hall dock notifications.
-INIT_FRAMES = (
-    ('query_charge_state', bytes.fromhex('2c010101')),
-    ('query_battery', bytes.fromhex('2c080101')),
-    ('query_fw_version', bytes.fromhex('2c060105')),
-    ('query_pencil_type', bytes.fromhex('2c26010b')),
-    ('enable_handshake', bytes.fromhex('2c90010101')),
-)
+# Proprietary startup query over 18093046 after GATT resolution so the stylus
+# reports its firmware version before hall dock notifications are sent.
+FRAME_QUERY_FW = bytes.fromhex('2c060105')
 FRAME_HALL_IN = bytes.fromhex('2c380101')
 FRAME_HALL_OUT = bytes.fromhex('2c390101')
 
-PENCIL_NAME_PREFIXES = ('OnePlus Pencil',)
+PENCIL_NAME_PREFIXES = (
+    'oneplus pencil', 'oneplus stylo', 'oneplus pad go 2 stylo',
+    'oppo pencil', 'realme pencil',
+)
+MIN_PEN_TYPE = 1
+MAX_PEN_TYPE = 6
+# Match com.oplus.ipemanager (btadsorb.ble.k0): retry transient GATT init
+# failures up to 2 times after a 300 ms delay before giving up for this link.
+MAX_GATT_RETRIES = 2
+GATT_RETRY_DELAY_MS = 300
+# Bound BlueZ ConnectDevice/Pair/Connect retries inside a 35 s link window;
+# pause 2 s after InProgress so transient controller work can settle.
 LINK_DEADLINE_S = 35
+INPROGRESS_RETRY_S = 2
 
 LOG = logging.getLogger('erhai-pen-connect')
 
@@ -74,8 +73,10 @@ def read_coil_state(driver=DRIVER):
             raw = addr_path.read_text().strip().upper()
             if re.fullmatch(r'[0-9A-F]{12}', raw) and int(raw, 16):
                 mac = ':'.join(raw[i:i + 2] for i in range(0, 12, 2))
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError as exc:
+            LOG.warning('Failed to read %s: %s', addr_path, redact(exc))
         return present, mac
     return None, ''
 
@@ -103,42 +104,133 @@ def save_address(mac, path=STATE_ADDR_PATH):
         LOG.warning('failed to persist stylus address: %s', redact(exc))
 
 
-def trigger_wake_fsk(driver=DRIVER):
-    """Pulse cps8601 wake FSK so a sleeping docked stylus advertises over BLE."""
-    for fsk_path in sorted(driver.glob('*/fsk')):
+def parse_fw_version_notify(data):
+    """Decode a 2c 06 01 <len> GATT response into an uppercase version string."""
+    raw = bytes(data)
+    if len(raw) <= 4 or raw[:3] != b'\x2c\x06\x01':
+        return ''
+    end = 4 + raw[3]
+    if end > len(raw):
+        return ''
+    payload = raw[4:end]
+    if len(payload) == 9:
+        parts = (
+            payload[0:2],
+            payload[2:4],
+            payload[4:7],
+            payload[7:8],
+            payload[8:9],
+        )
+        return '.'.join(part.hex().upper() for part in parts)
+    if len(payload) >= 5:
+        head = payload[0:2].hex().upper()
+        tail = '.'.join(f'{byte:02X}' for byte in payload[2:5])
+        return f'{head}.{tail}'
+    return ''
+
+
+def is_valid_pen_type(pen_type):
+    """Return True if pen_type is a non-boolean int within MIN_PEN_TYPE..MAX_PEN_TYPE."""
+    return (
+        isinstance(pen_type, int)
+        and not isinstance(pen_type, bool)
+        and MIN_PEN_TYPE <= pen_type <= MAX_PEN_TYPE
+    )
+
+
+def pen_type_for_fw_version(fw_version):
+    """Map a stylus firmware string to nt36536 pen_type (1..6), or None if empty."""
+    if not fw_version:
+        return None
+    for prefix, pen_type in (
+        ('4D45.03', 3),
+        ('4D45.04', 5),
+        ('4D45.05', 6),
+        ('5357.01', 4),
+        ('4D45', 2),
+    ):
+        if fw_version.startswith(prefix):
+            return pen_type
+    return MIN_PEN_TYPE
+
+
+def load_saved_pen_type(path=STATE_PEN_TYPE_PATH):
+    """Return the persisted nt36536 pen_type (MIN_PEN_TYPE..MAX_PEN_TYPE), or None."""
+    try:
+        pen_type = int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return pen_type if is_valid_pen_type(pen_type) else None
+
+
+def save_pen_type(pen_type, path=STATE_PEN_TYPE_PATH):
+    """Persist the detected nt36536 pen_type across boots."""
+    if not is_valid_pen_type(pen_type):
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if load_saved_pen_type(path) != pen_type:
+            path.write_text(f'{pen_type}\n')
+    except OSError as exc:
+        LOG.warning('failed to persist stylus pen_type: %s', redact(exc))
+
+
+def apply_touch_pen_type(pen_type, driver=TOUCH_DRIVER):
+    """Write pen_type (MIN_PEN_TYPE..MAX_PEN_TYPE) to nt36536 sysfs if present."""
+    if not is_valid_pen_type(pen_type):
+        return False
+    try:
+        entries = sorted(driver.glob('*'))
+    except OSError:
+        return False
+    wrote = False
+    for dev_dir in entries:
+        type_path = dev_dir / 'pen_type'
+        if not type_path.is_file():
+            continue
         try:
-            fsk_path.write_text('1\n')
-            return True
+            if type_path.read_text().strip() != str(pen_type):
+                type_path.write_text(f'{pen_type}\n')
+            wrote = True
         except OSError as exc:
-            LOG.warning('failed to trigger wake FSK: %s', redact(exc))
-    return False
+            LOG.warning('Failed to write %s: %s', type_path, redact(exc))
+    return wrote
 
 
 class Pen:
-    def __init__(self, bus, driver=DRIVER, state_path=STATE_ADDR_PATH):
+    def __init__(self, bus, driver=DRIVER, state_path=STATE_ADDR_PATH,
+                 touch_driver=TOUCH_DRIVER, pen_type_path=STATE_PEN_TYPE_PATH):
         self.bus = bus
         self.driver = Path(driver)
+        self.touch_driver = Path(touch_driver)
         self.state_path = Path(state_path)
+        self.pen_type_path = Path(pen_type_path)
         self.owner = ''
         self.pairing = ''
         self.pending = None
         self.deadline = 0
         self.refresh_id = 0
+        self.retry_id = 0
         self.exhausted = False
         self.already_exists_retried = False
 
         self.present = None
         self.coil_address = ''
         self.address = load_saved_address(self.state_path)
+        self.pen_type = load_saved_pen_type(self.pen_type_path)
+        self.pen_type_applied = (
+            apply_touch_pen_type(self.pen_type, self.touch_driver)
+            if self.pen_type is not None else False
+        )
         self.dev_path = ''
         self.connected = False
         self.services_resolved = False
 
         self.chars = {}
-        self.notifying = set()
         self.gatt_initialized = False
         self.gatt_gen = 0
-        self.gatt_cancellables = set()
+        self.gatt_retries = 0
+        self.gatt_retry_id = 0
         self.notify_inflight = 0
         self.tx_queue = []
         self.tx_inflight = False
@@ -147,6 +239,7 @@ class Pen:
         self.context = pyudev.Context()
         self.monitor = pyudev.Monitor.from_netlink(self.context)
         self.monitor.filter_by('i2c')
+        self.monitor.filter_by('spi')
         self.monitor.start()
         GLib.io_add_watch(self.monitor.fileno(), GLib.PRIORITY_DEFAULT,
                           GLib.IOCondition.IN, self.coil_event)
@@ -183,24 +276,44 @@ class Pen:
 
     def reset_gatt(self):
         self.gatt_gen += 1
-        for cancellable in list(self.gatt_cancellables):
-            cancellable.cancel()
-        self.gatt_cancellables.clear()
+        self.gatt_retries = 0
+        if self.gatt_retry_id:
+            GLib.source_remove(self.gatt_retry_id)
+            self.gatt_retry_id = 0
         self.notify_inflight = 0
         self.tx_queue.clear()
         self.tx_inflight = False
         self.chars.clear()
-        self.notifying.clear()
         self.gatt_initialized = False
         self.last_hall_sent = None
+
+    def _clear_pen_type_state(self):
+        self.pen_type = None
+        try:
+            self.pen_type_path.unlink(missing_ok=True)
+        except OSError as exc:
+            LOG.warning('failed to remove %s: %s', self.pen_type_path, redact(exc))
+        self.pen_type_applied = apply_touch_pen_type(
+            MIN_PEN_TYPE, self.touch_driver)
 
     def bluez_event(self, bus, sender, path, interface, member, params):
         if interface == PROPS and member == 'PropertiesChanged':
             iface, changed, _ = params.unpack()
             if iface == GATT_CHAR:
+                if (path == self.chars.get(UUID_INTERFACE_COM, ('', ()))[0]
+                        and 'Value' in changed):
+                    fw_version = parse_fw_version_notify(changed['Value'])
+                    pen_type = pen_type_for_fw_version(fw_version)
+                    if pen_type is not None and (
+                        pen_type != self.pen_type or not self.pen_type_applied
+                    ):
+                        self.pen_type = pen_type
+                        save_pen_type(pen_type, self.pen_type_path)
+                        self.pen_type_applied = apply_touch_pen_type(
+                            pen_type, self.touch_driver)
                 return
             if iface == ADAPTER:
-                if changed.get('Powered') is True and (self.coil_address or self.present == 1):
+                if changed.get('Powered') is True and self.is_docked():
                     self.exhausted = False
                     self.already_exists_retried = False
                 if 'Powered' in changed:
@@ -218,38 +331,52 @@ class Pen:
                     if any(k in changed for k in ('Paired', 'Connected', 'ServicesResolved')):
                         self.queue()
                     return
-                if not self.address and not self.coil_address and not self.exhausted:
+                if not self.dev_path:
                     if any(k in changed for k in ('Paired', 'Connected', 'ServicesResolved')):
                         self.queue()
                 return
         elif interface == OBJMGR and member == 'InterfacesRemoved':
-            removed_path, _ = params.unpack()
-            if removed_path == self.dev_path:
+            removed_path, removed_ifaces = params.unpack()
+            if removed_path == self.dev_path and DEVICE in removed_ifaces:
+                self.cancel()
                 self.dev_path = ''
                 self.connected = False
                 self.services_resolved = False
                 self.reset_gatt()
-                if self.coil_address or self.present == 1:
+                self.address = ''
+                try:
+                    self.state_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    LOG.warning('failed to remove %s: %s', self.state_path, redact(exc))
+                self._clear_pen_type_state()
+                if not self.coil_address:
                     self.exhausted = False
-                    self.already_exists_retried = False
-                    self.queue()
+                self.already_exists_retried = False
+                self.queue()
                 return
         elif interface == OBJMGR and member == 'InterfacesAdded':
-            if not self.exhausted:
-                if self.address or self.coil_address:
-                    self.queue()
-                else:
-                    _, added_ifaces = params.unpack()
-                    if DEVICE in added_ifaces or GATT_CHAR in added_ifaces or ADAPTER in added_ifaces:
-                        self.queue()
+            _, added_ifaces = params.unpack()
+            if DEVICE in added_ifaces or GATT_CHAR in added_ifaces or ADAPTER in added_ifaces:
+                self.queue()
             return
-        if (self.address or self.coil_address) and not self.exhausted:
-            self.queue()
 
     def coil_event(self, fd, condition):
-        while self.monitor.poll(timeout=0) is not None:
-            pass
-        self.queue()
+        need_bt_refresh = False
+        while True:
+            dev = self.monitor.poll(timeout=0)
+            if dev is None:
+                break
+            drv = getattr(dev, 'driver', None)
+            if getattr(dev, 'subsystem', None) == 'spi':
+                if (drv == 'nt36536'
+                        and getattr(dev, 'action', None) in ('add', 'bind')
+                        and self.pen_type is not None):
+                    self.pen_type_applied = apply_touch_pen_type(
+                        self.pen_type, self.touch_driver)
+            elif drv == 'cps8601-pen-charger':
+                need_bt_refresh = True
+        if need_bt_refresh:
+            self.queue()
         return GLib.SOURCE_CONTINUE
 
     def cancel(self):
@@ -260,9 +387,22 @@ class Pen:
         if self.pending:
             self.pending.cancel()
             self.pending = None
+        if self.retry_id:
+            GLib.source_remove(self.retry_id)
+            self.retry_id = 0
         if self.deadline:
             GLib.source_remove(self.deadline)
             self.deadline = 0
+
+    def _retry_refresh(self):
+        self.retry_id = 0
+        self.queue()
+        return GLib.SOURCE_REMOVE
+
+    def _retry_gatt_refresh(self):
+        self.gatt_retry_id = 0
+        self.queue()
+        return GLib.SOURCE_REMOVE
 
     def expired(self):
         self.deadline = 0
@@ -297,8 +437,15 @@ class Pen:
                                         iface, method, redact(msg))
                             self.exhausted = True
                             self.cancel()
-                    elif method == 'ConnectDevice' and 'InProgress' in msg:
-                        pass
+                    elif method in ('ConnectDevice', 'Pair', 'Connect') and 'InProgress' in msg:
+                        if not self.retry_id:
+                            self.retry_id = GLib.timeout_add_seconds(
+                                INPROGRESS_RETRY_S, self._retry_refresh)
+                    elif method == 'ConnectDevice' and 'UnknownMethod' in msg:
+                        LOG.warning(
+                            'ConnectDevice unavailable until bluetooth.service restarts with --experimental')
+                        self.exhausted = True
+                        self.cancel()
                     else:
                         LOG.warning('BlueZ %s.%s failed: %s', iface, method, redact(msg))
                         self.exhausted = True
@@ -312,8 +459,19 @@ class Pen:
         self.bus.call(self.owner, path, iface, method, args, None,
                       Gio.DBusCallFlags.NONE, 25000, pending, completed)
 
-    def write_char(self, uuid, label, payload):
-        entry = self.chars.get(uuid)
+    def _fail_gatt(self):
+        self.gatt_initialized = False
+        self.last_hall_sent = None
+        self.notify_inflight = 0
+        self.tx_queue.clear()
+        self.tx_inflight = False
+        self.gatt_retries += 1
+        if self.gatt_retries <= MAX_GATT_RETRIES and not self.gatt_retry_id:
+            self.gatt_retry_id = GLib.timeout_add(
+                GATT_RETRY_DELAY_MS, self._retry_gatt_refresh)
+
+    def write_char(self, label, payload):
+        entry = self.chars.get(UUID_INTERFACE_COM)
         if not entry or not self.owner:
             self.tx_inflight = False
             return
@@ -321,23 +479,22 @@ class Pen:
         opts = {'type': GLib.Variant('s', 'command')} if 'write-without-response' in flags else {}
         args = GLib.Variant('(aya{sv})', (list(payload), opts))
         gen = self.gatt_gen
-        cancellable = Gio.Cancellable()
-        self.gatt_cancellables.add(cancellable)
 
         def on_done(bus, result):
-            self.gatt_cancellables.discard(cancellable)
             try:
                 bus.call_finish(result)
             except GLib.Error as exc:
                 if gen == self.gatt_gen:
                     LOG.warning('GATT write %s failed: %s', label, redact(exc.message or exc))
+                    self._fail_gatt()
+                return
             if gen != self.gatt_gen:
                 return
             self.tx_inflight = False
             self._drain_tx()
 
         self.bus.call(self.owner, path, GATT_CHAR, 'WriteValue', args,
-                      None, Gio.DBusCallFlags.NONE, 5000, cancellable, on_done)
+                      None, Gio.DBusCallFlags.NONE, 5000, None, on_done)
 
     def enqueue_tx(self, label, payload):
         self.tx_queue.append((label, payload))
@@ -349,29 +506,23 @@ class Pen:
             return
         self.tx_inflight = True
         label, payload = self.tx_queue.pop(0)
-        self.write_char(UUID_INTERFACE_COM, label, payload)
+        self.write_char(label, payload)
 
-    def start_notify(self, uuid, path):
-        if path in self.notifying or not self.owner:
+    def start_notify(self, path):
+        if not self.owner:
             return
         gen = self.gatt_gen
-        cancellable = Gio.Cancellable()
-        self.gatt_cancellables.add(cancellable)
         self.notify_inflight += 1
 
         def on_done(bus, result):
-            self.gatt_cancellables.discard(cancellable)
             try:
                 bus.call_finish(result)
-                if gen == self.gatt_gen:
-                    self.notifying.add(path)
             except GLib.Error as exc:
                 msg = exc.message or str(exc)
-                if gen == self.gatt_gen:
-                    if 'Already notifying' in msg:
-                        self.notifying.add(path)
-                    else:
-                        LOG.warning('GATT StartNotify %s failed: %s', uuid, redact(msg))
+                if gen == self.gatt_gen and 'Already notifying' not in msg:
+                    LOG.warning('GATT StartNotify failed: %s', redact(msg))
+                    self._fail_gatt()
+                    return
             if gen != self.gatt_gen:
                 return
             self.notify_inflight = max(0, self.notify_inflight - 1)
@@ -379,7 +530,7 @@ class Pen:
                 self._drain_tx()
 
         self.bus.call(self.owner, path, GATT_CHAR, 'StartNotify', None,
-                      None, Gio.DBusCallFlags.NONE, 5000, cancellable, on_done)
+                      None, Gio.DBusCallFlags.NONE, 5000, None, on_done)
 
     def enqueue_hall_state(self):
         docked = self.is_docked()
@@ -406,15 +557,14 @@ class Pen:
         if UUID_INTERFACE_COM not in found:
             return
 
-        if not self.gatt_initialized:
+        if not self.gatt_initialized and self.gatt_retries <= MAX_GATT_RETRIES:
             self.gatt_initialized = True
-            for uuid in NOTIFY_UUIDS:
-                if uuid in found:
-                    self.start_notify(uuid, found[uuid][0])
-            for label, payload in INIT_FRAMES:
-                self.enqueue_tx(label, payload)
+            char_path, flags = found[UUID_INTERFACE_COM]
+            if 'notify' in flags:
+                self.start_notify(char_path)
+            self.enqueue_tx('query_fw_version', FRAME_QUERY_FW)
             self.enqueue_hall_state()
-        elif self.last_hall_sent != self.is_docked():
+        elif self.gatt_initialized and self.last_hall_sent != self.is_docked():
             self.enqueue_hall_state()
 
     def find_target_device(self, objects, adapter):
@@ -429,22 +579,21 @@ class Pen:
                 dev = obj.get(DEVICE, {})
                 if dev.get('Adapter') == adapter and dev.get('Address', '').upper() == self.address:
                     return path, dev
+        if self.present == 1:
             return '', None
         for path, obj in objects.items():
             dev = obj.get(DEVICE, {})
             if dev.get('Adapter') != adapter or not dev.get('Paired'):
                 continue
-            name = dev.get('Name') or dev.get('Alias') or ''
+            name = (dev.get('Name') or dev.get('Alias') or '').lower()
             if any(name.startswith(pref) for pref in PENCIL_NAME_PREFIXES):
-                mac = dev.get('Address', '').upper()
-                if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', mac):
-                    save_address(mac, self.state_path)
-                    self.address = mac
                 return path, dev
         return '', None
 
     def refresh(self):
         self.refresh_id = 0
+        if self.pen_type is not None and not self.pen_type_applied:
+            self.pen_type_applied = apply_touch_pen_type(self.pen_type, self.touch_driver)
         present, coil_mac = read_coil_state(self.driver)
 
         if present != self.present:
@@ -452,15 +601,18 @@ class Pen:
             if present == 1:
                 self.exhausted = False
                 self.already_exists_retried = False
+            elif not self.connected:
+                self.cancel()
 
         if coil_mac and coil_mac != self.coil_address:
-            self.cancel()
+            if coil_mac != self.address:
+                self.cancel()
             self.coil_address = coil_mac
-            self.address = coil_mac
-            save_address(coil_mac, self.state_path)
             self.exhausted = False
             self.already_exists_retried = False
         elif not coil_mac and self.coil_address:
+            if not self.connected:
+                self.cancel()
             self.coil_address = ''
 
         if not self.owner:
@@ -475,6 +627,10 @@ class Pen:
         adapter = next((p for p, obj in objects.items()
                         if obj.get(ADAPTER, {}).get('Powered')), None)
         if not adapter:
+            self.dev_path = ''
+            self.connected = False
+            self.services_resolved = False
+            self.reset_gatt()
             self.cancel()
             return False
 
@@ -487,23 +643,27 @@ class Pen:
             self.connected = bool(dev.get('Connected'))
             self.services_resolved = bool(dev.get('ServicesResolved'))
 
-            if dev.get('Paired') and self.connected and self.services_resolved:
-                self.ensure_gatt(objects)
+            if dev.get('Paired'):
+                mac = (dev.get('Address') or '').upper()
+                if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', mac) and mac != self.address:
+                    self.address = mac
+                    save_address(mac, self.state_path)
+                    self._clear_pen_type_state()
+                if self.connected and self.services_resolved and not self.gatt_retry_id:
+                    self.ensure_gatt(objects)
 
+            idle_ready = not self.pending and not self.retry_id and not self.exhausted
             if not dev.get('Paired'):
-                if (self.coil_address or self.connected) and not self.pending and not self.exhausted:
+                if (self.is_docked() or self.connected) and idle_ready:
                     self.action(path, DEVICE, 'Pair')
             elif not dev.get('Trusted'):
-                if (self.coil_address or self.connected) and not self.pending and not self.exhausted:
+                if (self.is_docked() or self.connected) and idle_ready:
                     args = GLib.Variant('(ssv)', (DEVICE, 'Trusted', GLib.Variant('b', True)))
                     self.action(path, PROPS, 'Set', args)
             elif not self.connected:
-                if (self.coil_address or self.present == 1) and not self.pending and not self.exhausted:
-                    if self.is_docked():
-                        trigger_wake_fsk(self.driver)
+                if self.is_docked() and idle_ready:
                     self.action(path, DEVICE, 'Connect')
             else:
-                self.exhausted = True
                 self.cancel()
             return False
 
@@ -512,9 +672,7 @@ class Pen:
         self.services_resolved = False
         self.reset_gatt()
 
-        if self.coil_address and not self.pending and not self.exhausted:
-            if self.is_docked():
-                trigger_wake_fsk(self.driver)
+        if self.coil_address and not self.pending and not self.retry_id and not self.exhausted:
             args = GLib.Variant('(a{sv})', ({
                 'Address': GLib.Variant('s', self.coil_address),
                 'AddressType': GLib.Variant('s', 'public'),

@@ -1,0 +1,224 @@
+From 8b202fb1085b2c3aec75b7dd737dc8341f53b5b5 Mon Sep 17 00:00:00 2001
+From: chinaozy <chinaozy@outlook.com>
+Date: Sat, 5 Dec 2026 00:12:34 +0800
+Subject: [PATCH] Input: nt36536 - support pen_type sysfs for Type 1-6 stylus
+ scan commands
+
+nvt_set_pen_scan() currently sends a fixed sub-command 0x10 (Type 1) under
+extended host command 0x7F. In stock oplus_bsp_tp_nt36536_noflash.ko
+(nvt_enable_pen_mode), host command 0x7F selects different sub-commands by
+stylus protocol type:
+  type 1 -> 0x10
+  type 2 -> 0x12
+  type 3 -> 0x13 (OnePlus Pencil Pro / Stylo 2 QF)
+  type 4 -> 0x15 (OnePlus Pencil Pro / Stylo 2 XW)
+  type 5 -> 0x18 (OnePlus Pencil)
+  type 6 -> 0x19
+
+Because 0x10 is hardcoded, styluses requiring Types 2-6 do not receive the
+matching scan waveform.
+
+Keep Type 1 (0x10) as the default pen_type so existing behavior without
+userspace configuration stays unchanged, add a pen_type sysfs attribute
+(1..6) documented in Documentation/ABI/testing/sysfs-driver-input-nt36536
+and gated by novatek,pen-support alongside pen_scan, apply the new 0x7F
+sub-command before committing pen_type when scanning is active and awake,
+and restore the selected type on resume / panel firmware reloads via
+nvt_restore_pen_scan().
+
+Co-Authored-By: Gemini 4 Hydrogen <noreply@deepmind.google>
+Co-Authored-By: Gemini 4 Neon <noreply@deepmind.google>
+Signed-off-by: chinaozy <chinaozy@outlook.com>
+---
+ .../ABI/testing/sysfs-driver-input-nt36536    | 29 ++++++++
+ drivers/input/touchscreen/nt36536/nt36536.c   | 70 ++++++++++++++++---
+ drivers/input/touchscreen/nt36536/nt36536.h   |  8 ++-
+ 3 files changed, 96 insertions(+), 11 deletions(-)
+
+diff --git a/Documentation/ABI/testing/sysfs-driver-input-nt36536 b/Documentation/ABI/testing/sysfs-driver-input-nt36536
+index ddf4048b9088..b4933ea62725 100644
+--- a/Documentation/ABI/testing/sysfs-driver-input-nt36536
++++ b/Documentation/ABI/testing/sysfs-driver-input-nt36536
+@@ -15,3 +15,32 @@ Description:
+ 		Access: Read, Write
+ 
+ 		Valid values: Boolean
++
++What:		/sys/bus/spi/devices/spi<bus>.<cs>/pen_type
++Date:		December 2026
++KernelVersion:	7.4
++Contact:	linux-input@vger.kernel.org
++Description:
++		Reading returns the configured stylus protocol type for the
++		NT36536 touchscreen controller (1..6, default 1).  Writing an
++		integer from 1 to 6 selects the extended host command (0x7F)
++		sub-command used when pen scanning is enabled:
++		  1 -> 0x10
++		  2 -> 0x12
++		  3 -> 0x13
++		  4 -> 0x15
++		  5 -> 0x18
++		  6 -> 0x19
++
++		When pen_scan is enabled and the controller is awake, writing a
++		new type issues the updated 0x7F sub-command immediately;
++		when pen_scan is disabled or the controller is asleep, the
++		selected type is stored and applied when pen_scan is next
++		enabled or restored after panel firmware reload.
++
++		The attribute only exists when the devicetree declares
++		novatek,pen-support.
++
++		Access: Read, Write
++
++		Valid values: 1-6
+diff --git a/drivers/input/touchscreen/nt36536/nt36536.c b/drivers/input/touchscreen/nt36536/nt36536.c
+index aec5437bc895..b02631ac1c76 100644
+--- a/drivers/input/touchscreen/nt36536/nt36536.c
++++ b/drivers/input/touchscreen/nt36536/nt36536.c
+@@ -725,6 +725,7 @@ static int32_t nvt_parse_dt(struct device *dev)
+ 
+ 	ts->pen_support = device_property_read_bool(dev, "novatek,pen-support");
+ 	ts->pen_scan = ts->pen_support;
++	ts->pen_type = NVT_PEN_TYPE_DEFAULT;
+ 	NVT_LOG("novatek,pen-support=%d\n", ts->pen_support);
+ 
+ 	SWRST_N8_ADDR = trim_id_table[0].hwinfo->hw_regs->swrst_sif_addr;
+@@ -1289,20 +1290,34 @@ static int nvt_ext_cmd(u8 sub_cmd)
+ 	return -ETIMEDOUT;
+ }
+ 
++static const u8 nvt_pen_scan_cmds[] = {
++	0x10, 0x12, 0x13, 0x15, 0x18, 0x19,
++};
++
+ /*
+  * Downloaded firmware starts with scanning off. Restore the requested
+  * setting after every firmware download. Called with ts->lock held.
+  */
+-static int nvt_set_pen_scan(bool enable)
++static int nvt_set_pen_scan(bool enable, u8 pen_type)
+ {
++	u8 sub_cmd = NVT_EXT_PEN_SCAN_OFF;
+ 	int ret;
+ 
+-	ret = nvt_ext_cmd(enable ? NVT_EXT_PEN_SCAN_ON : NVT_EXT_PEN_SCAN_OFF);
+-	if (ret)
+-		NVT_ERR("failed to turn pen scan %s: %d\n",
+-			enable ? "on" : "off", ret);
+-	else
+-		NVT_LOG("pen scan %s\n", enable ? "on" : "off");
++	if (enable)
++		sub_cmd = nvt_pen_scan_cmds[pen_type - 1];
++
++	ret = nvt_ext_cmd(sub_cmd);
++	if (ret) {
++		if (enable)
++			NVT_ERR("failed to turn pen scan on (type %u, cmd 0x%02x): %d\n",
++				pen_type, sub_cmd, ret);
++		else
++			NVT_ERR("failed to turn pen scan off: %d\n", ret);
++	} else if (enable) {
++		NVT_LOG("pen scan on (type %u, cmd 0x%02x)\n", pen_type, sub_cmd);
++	} else {
++		NVT_LOG("pen scan off\n");
++	}
+ 
+ 	return ret;
+ }
+@@ -1310,7 +1325,7 @@ static int nvt_set_pen_scan(bool enable)
+ static void nvt_restore_pen_scan(void)
+ {
+ 	if (ts->pen_input_dev && ts->pen_scan)
+-		nvt_set_pen_scan(true);
++		nvt_set_pen_scan(true, ts->pen_type);
+ }
+ 
+ static ssize_t pen_scan_show(struct device *dev,
+@@ -1336,7 +1351,7 @@ static ssize_t pen_scan_store(struct device *dev,
+ 	mutex_lock(&ts_core->lock);
+ 	/* touch_awake only changes under ts->lock */
+ 	if (enable != ts_core->pen_scan && READ_ONCE(ts_core->touch_awake))
+-		ret = nvt_set_pen_scan(enable);
++		ret = nvt_set_pen_scan(enable, ts_core->pen_type);
+ 	if (!ret)
+ 		WRITE_ONCE(ts_core->pen_scan, enable);
+ 	mutex_unlock(&ts_core->lock);
+@@ -1345,8 +1360,45 @@ static ssize_t pen_scan_store(struct device *dev,
+ }
+ static DEVICE_ATTR_RW(pen_scan);
+ 
++static ssize_t pen_type_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct nvt_ts_data *ts_core = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", READ_ONCE(ts_core->pen_type));
++}
++
++static ssize_t pen_type_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct nvt_ts_data *ts_core = dev_get_drvdata(dev);
++	u8 type;
++	int ret;
++
++	ret = kstrtou8(buf, 10, &type);
++	if (ret)
++		return ret;
++	if (type < 1 || type > ARRAY_SIZE(nvt_pen_scan_cmds))
++		return -EINVAL;
++
++	mutex_lock(&ts_core->lock);
++	/* pen_scan and pen_type only change under ts->lock */
++	if (type != ts_core->pen_type) {
++		if (ts_core->pen_scan && READ_ONCE(ts_core->touch_awake))
++			ret = nvt_set_pen_scan(true, type);
++		if (!ret)
++			WRITE_ONCE(ts_core->pen_type, type);
++	}
++	mutex_unlock(&ts_core->lock);
++
++	return ret ?: count;
++}
++static DEVICE_ATTR_RW(pen_type);
++
+ static struct attribute *nvt_ts_attrs[] = {
+ 	&dev_attr_pen_scan.attr,
++	&dev_attr_pen_type.attr,
+ 	NULL
+ };
+ 
+diff --git a/drivers/input/touchscreen/nt36536/nt36536.h b/drivers/input/touchscreen/nt36536/nt36536.h
+index 404a0a175a7d..4e3748347d24 100644
+--- a/drivers/input/touchscreen/nt36536/nt36536.h
++++ b/drivers/input/touchscreen/nt36536/nt36536.h
+@@ -170,6 +170,8 @@ struct nvt_ts_data {
+ 	bool pen_input_dev_enable;
+ 	/* pen scanning requested through sysfs; protected by lock */
+ 	bool pen_scan;
++	/* pen protocol type (1..6) selected through sysfs; protected by lock */
++	u8 pen_type;
+ 	int8_t pen_phys[32];
+ 	struct workqueue_struct *event_wq;
+ 	struct work_struct resume_work;
+@@ -197,11 +199,13 @@ typedef enum {
+ 
+ /*
+  * Extended host command and the pen scan sub-commands of the vendor module
+- * (EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_ON/OFF).
++ * (EVENTBUFFER_EXT_CMD, EVENTBUFFER_EXT_PEN_MODE_OFF;
++ * oplus_bsp_tp_nt36536_noflash.ko nvt_enable_pen_mode selects sub-commands for
++ * stylus types 1..6, defaulting to Type 1 0x10).
+  */
+ #define NVT_CMD_EXT		0x7F
+-#define NVT_EXT_PEN_SCAN_ON	0x10
+ #define NVT_EXT_PEN_SCAN_OFF	0x11
++#define NVT_PEN_TYPE_DEFAULT	1
+ 
+ //---SPI READ/WRITE---
+ #define SPI_WRITE_MASK(a)	(a | 0x80)
+-- 
+2.56.1
+

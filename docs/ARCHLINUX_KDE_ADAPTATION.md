@@ -18,7 +18,7 @@
 | **内核安全模块 (LSM)** | 上游 `linux-sm8750`（自 v0.12.2/v1.0.0 起已合并 Landlock） | 直接复用上游已启用的 Landlock + AppArmor 配置 | 满足 Arch `pacman` 沙箱对 `CONFIG_SECURITY_LANDLOCK=y` 的强需求，无需额外下游内核配置补丁。 |
 | **系统更新提醒** | 基于 APT 与 `dpkg --compare-versions` | 基于 ALPM `vercmp` 与 Python 回退 | 将版本比较与 `xdg-desktop-portal-kde` 通知适配 Arch 滚动更新特性。 |
 | **音频与旋转扬声器** | Mutter DBus 监听 | 6 功放/WCD9390 链路补丁 + 竖屏 90°/270° 修正 + KDE KScreen / SensorProxy 旋转监听 | 修正上游 ASoC `devm_kzalloc_flex` 回归与无耳机孔 jack 报错；修正竖屏矩阵前后声道颠倒并适配 KDE 旋转事件。 |
-| **手写笔（OnePlus Pencil 2）** | 上游 `cps8601` / `nt36536` / `erhai-pen` | 对齐原厂 `cps8601`（`0003`–`0006`）、`nt36536` Type5（`0007`）与全生命周期 `erhai-pen-connect` + 侧键 hwdb | 修正 `wake FSK` `BIT(5)`、7 V `hboost` 回落与 uevent、16 位 `CHG_STATUS` EPT、满电停充与 Type 5 `0x18`；启用 `bluetoothd --experimental` 完成回调链式 GATT 握手与 Hall 通知，并重映射侧键 `KEY_F21 -> KEY_F18`（`XF86Launch9`）。 |
+| **手写笔（OnePlus Pencil 2）** | 上游 `cps8601` / `nt36536` / `erhai-pen` | 对齐原厂 `cps8601`（`0003`–`0006`）、`nt36536` `pen_type`（`0007`）与全生命周期 `erhai-pen-connect` + 侧键 hwdb | 修正 `wake FSK` `BIT(5)`、7 V `hboost` 回落与 uevent、16 位 `CHG_STATUS` EPT、满电停充，并为 `nt36536` 暴露动态 `pen_type`（1–6，`4D45.04` 对应 Type 5 `0x18`）；启用 `bluetoothd --experimental` 完成 `18093046` Notify、固件查询（`2c060105`）、Hall 帧与 `pen_type` 自动同步，移除用户态 `fsk` 触发，并重映射侧键 `KEY_F21 -> KEY_F18`（`XF86Launch9`）。 |
 | **双系统分区与安装工具** | 仅 512 GB 分区表 + Debian 宿主机 `dpkg-deb` | 兼容 **256 GB 与 512 GB** 机型 + `bsdtar` 后备解包 | [prepare-dualboot.py](../tools/prepare-dualboot.py) 自动识别 256/512 GB UFS；[install_tools.py](../tools/lib/install_tools.py) 合入 `bsdtar` 解包与 `-Wl,-rpath-link` 支持 Arch 宿主机。 |
 | **双系统切换兼容性** | 内核三元组 + KernelSU/Magisk 模块 | **保持 100% 协议兼容** | 保留 `/var/lib/erhai/switch/` 结构与 `erhai.boot=mainline` 传参，无须修改 Android 侧分区及 KernelSU 切换脚本。 |
 

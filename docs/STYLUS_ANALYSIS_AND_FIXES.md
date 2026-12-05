@@ -24,11 +24,11 @@ flowchart TD
         HBOOST["PMIC GLINK / HBOOST (7V / 10V 升压轨)"]
         CPS_DRV["cps8601.c 驱动<br/>(ASK 解调 / FSK 调制 / EPT 恢复 / sleep_gpiod)"]
         PSY["Power Supply 与 Sysfs<br/>(pen_address, present, pen_soc)"]
-        NVT_DRV["nt36536.h 触控驱动<br/>(Type5 pen_scan 0x18)"]
+        NVT_DRV["nt36536 触控驱动<br/>(pen_type 1..6 -> 0x10..0x19)"]
     end
 
     subgraph Userspace["用户空间与桌面 (Userspace & Desktop)"]
-        PEN_SVC["erhai-pen-connect (Python 守护进程)<br/>(ConnectDevice / 4 组厂商 GATT / hall_in|out)"]
+        PEN_SVC["erhai-pen-connect (Python 守护进程)<br/>(ConnectDevice / 18093046 / hall / pen_type)"]
         BLUEZ["BlueZ (bluetoothd --experimental)<br/>D-Bus / GATT / BAS 接口"]
         HWDB["90-erhai-pencil-button.hwdb<br/>(KEY_F21 -> KEY_F18 / XF86Launch9)"]
         KDE["桌面与输入系统 (KDE / GNOME)"]
@@ -56,10 +56,10 @@ flowchart TD
    - 手写笔吸附至线圈位时，谐振频率变化触发 `RX_ATTACH`，`cps8601` 通过 `pmic_glink` 开启 `hboost` 升压并解调手写笔回传的 ASK `0xc1` 校验帧与 `0xb6`/`0xb7` 地址帧，拼接出静态 BLE MAC 地址。
    - 笔身满电（`pen_soc >= 100`）时置位 `off_state_gpiod = 1` 切断无线充电并把 `hboost` 降回 7V，避免过充与额外发热。
 2. **蓝牙低功耗绑定与 GATT 保活（BlueZ + `erhai-pen-connect`）**：
-   - 手写笔蓝牙广播携带 `AD flags = 0x04`（未置位 Discoverable 位）等私有形态特性，常规 `StartDiscovery` 会忽略该设备；启用 `bluetoothd --experimental` 后，守护进程通过 `Adapter1.ConnectDevice(..., public)` 直接发起定向连接并移除 `StartDiscovery` 回退。
-   - `Paired=True` 且 `ServicesResolved=True` 后基于 `GattCharacteristic1.Flags` 通过 D-Bus 回调串行订阅 4 组厂商 GATT 特征（`18093046`、`180937bc`、`1809396a`、`180938ac`）并发送 `2c` 初始化帧及 `hall_in`（`2c 38 01 01`）/ `hall_out`（`2c 39 01 01`）通知笔身当前磁吸状态；标准 BAS 电量由 BlueZ 与 UPower 原生维护。
+   - 手写笔蓝牙广播携带 `AD flags = 0x04`（未置位 Discoverable 位）等私有形态特性，常规 `StartDiscovery` 会忽略该设备；启用 `bluetoothd --experimental` 后，守护进程通过 `Adapter1.ConnectDevice(..., public)` 直接发起定向连接（并移除 `StartDiscovery` 回退与用户态 `fsk` 触发）。
+   - `Paired=True` 且 `ServicesResolved=True` 后按特征值 `Flags` 订阅 `18093046` Notify、串行下发 `query_fw_version`（`2c060105`）及 `hall_in`（`2c 38 01 01`）/ `hall_out`（`2c 39 01 01`），并将 `2c 06 01` 返回的固件版本动态同步写入 `nt36536` `pen_type` sysfs；标准 BAS 电量由 BlueZ 与 UPower 原生维护。
 3. **主动笔触控定位与侧键映射（NT36536 TDDI + udev hwdb）**：
-   - NT36536 通过 `NVT_EXT_PEN_SCAN_ON = 0x18` 发送原厂 Type5 笔扫描子命令。
+   - NT36536 通过 `pen_type`（1–6，默认 1）映射原厂扩展主机命令 `0x7F` 子命令（`OnePlus Pencil` `4D45.04` 对应 Type 5 `0x18`）。
    - 笔身侧键默认上报 `0x70070 -> KEY_F21`，触发桌面全局 `XF86TouchpadToggle` 触控板切换（而 `KEY_F19` 在默认 XKB `inet(evdev)` 下为 `NoSymbol`）；通过 `evdev:input:b0005v330Ap0001*` 将其重映射为 `KEY_F18`（`XF86Launch9`，无系统冲突且可直接绑定）。
 
 ---
@@ -87,25 +87,26 @@ flowchart TD
 
 ### 2.3 触控驱动（NT36536）差异（`0007`，对应 PR #17）
 
-* 涉及文件：`drivers/input/touchscreen/nt36536/nt36536.h`
-* 对应内核补丁：[0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch](../patches/kernel/0007-Input-nt36536-use-Type-5-pen-scan-sub-command-0x18.patch)
+* 涉及文件：`Documentation/ABI/testing/sysfs-driver-input-nt36536`、`drivers/input/touchscreen/nt36536/nt36536.{c,h}`
+* 对应内核补丁：[0007-Input-nt36536-support-pen_type-sysfs-for-Type-1-6-st.patch](../patches/kernel/0007-Input-nt36536-support-pen_type-sysfs-for-Type-1-6-st.patch)
 
-- 将 `NVT_EXT_PEN_SCAN_ON` 从 Type 1 子命令 `0x10` 更新为原厂 Type 5 子命令 `0x18`（单宏最小修复，保持上游兼容性）。
+- 保持默认 `pen_type = 1`（`0x10`）兼容未配置用户态的场景，新增 `pen_type` sysfs（`1..6`）并在 `nvt_restore_pen_scan()` 中恢复配置值（用户态检测到 `4D45.04` 后自动写入 `5` 启用 `0x18`）。
 - **关于亮屏重载固件**：NT36536 为无内置 Flash 的纯 SRAM TDDI 芯片，熄屏断电会清空 SRAM，`nvt_ts_resume()` 重新下发固件（~245 ms）为硬件强制必需流程，不可移除。
 
 ### 2.4 用户空间连接服务与键位适配差异
 
 * 涉及文件：
   - [erhai-pen-connect](../packaging/erhai-device-support/tree/usr/libexec/erhai-pen-connect)
+  - [erhai-pen.service](../packaging/erhai-device-support/tree/usr/lib/systemd/system/erhai-pen.service)
   - [10-erhai-experimental.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/bluetooth.service.d/10-erhai-experimental.conf)
   - [10-state-dir.conf](../packaging/erhai-device-support/tree/usr/lib/systemd/system/erhai-pen.service.d/10-state-dir.conf)
   - [90-erhai-pencil-button.hwdb](../packaging/erhai-device-support/tree/usr/lib/udev/hwdb.d/90-erhai-pencil-button.hwdb)
 
 | 核心维度 | 上游基线（`v1.0.2`） | 本项目最终实现（已与 PR #39 / #40 对齐） |
 |---|---|---|
-| **BLE 发现与直连** | 仅在吸附窗口运行 `StartDiscovery` 扫描 | 启用 `bluetoothd --experimental`，使用 `Adapter1.ConnectDevice(..., public)` 直连且不回退 `StartDiscovery`；吸附在位时先发 `wake FSK` |
-| **GATT 初始化与状态同步** | 未向笔身发送原厂专有 `2c` 帧与 `hall` 状态 | `Paired=True` 且 `ServicesResolved=True` 后基于 `Flags` 回调串行订阅 4 组厂商 GATT 特征，发送 `2c` 初始化帧及 `hall_in` / `hall_out`，带代际保护与 `ServicesResolved=False`/移除重置 |
-| **电量维护与 MAC 持久化** | 仅被动读取短暂吸附帧 | 通过 `StateDirectory=erhai-pen`（`0700` / `0077`）持久化 `/var/lib/erhai-pen/address`，防止同名覆盖或陌生设备收养；BAS 电量交由 BlueZ / UPower 原生暴露 |
+| **BLE 发现与直连** | 仅在吸附窗口运行 `StartDiscovery` 扫描 | 启用 `bluetoothd --experimental`，使用 `Adapter1.ConnectDevice(..., public)` 直连且不回退 `StartDiscovery`，并移除用户态 `fsk` 触发；`erhai-pen.service` 对齐 `WantedBy/PartOf=bluetooth.service` |
+| **GATT 初始化与状态同步** | 未向笔身发送原厂专有 `2c` 帧或同步 `pen_type` | `Paired=True` 且 `ServicesResolved=True` 后按 `Flags` 订阅 `18093046` Notify，串行发送 `query_fw_version`（`2c060105`）及 `hall_in` / `hall_out`，独立 `gatt_retry_id` 退避（2 次 / 300 ms），并将固件版本动态同步至 `nt36536` `pen_type` |
+| **电量维护与状态持久化** | 仅被动读取短暂吸附帧 | 通过 `StateDirectory=erhai-pen`（`0700` / `0077`）持久化 `/var/lib/erhai-pen/{address,pen_type}`（`InterfacesRemoved` 或换笔时统一清理并重置 `pen_type=1`）；BAS 电量交由 BlueZ / UPower 原生暴露 |
 | **笔身侧键映射** | 默认 `KEY_F21`（在桌面下触发触控板切换） | 通过 `90-erhai-pencil-button.hwdb`（`evdev:input:b0005v330Ap0001*`）将 `KEYBOARD_KEY_70070` 重映射为 `f18`（`XF86Launch9`） |
 
 ---
@@ -117,6 +118,6 @@ flowchart TD
 | **1** | GPIO 172 DTS 上拉与原厂上电顺序 | `sm8750-erhai.dts`、`cps8601.c`（上游 `v1.0.2`） | 解决开漏中断被下拉锁死与部分机型 `chip id mismatch: 0x0` | 中断引脚电平正常，原厂上电与 `sleep_gpiod` 释放已并入上游 (**已合入 v1.0.2**) |
 | **2** | 唤醒 FSK `BIT(5)`、`7 V` 回落与 uevent | `cps8601.c`（补丁 `0003` / `0004`） | 避免 MCU 关断锁死，取笔后降压并保证每次吸附/脱离触发 uevent | 吸附充电、满电/取笔与 uevent 切换稳定 (**PR #16 已提交**) |
 | **3** | 16 位 `CHG_STATUS` EPT 与满电停充 | `cps8601.c`（补丁 `0005` / `0006`） | 正确读取高字节 EPT 故障位并在 `pen_soc >= 100` 抑制充电 | 满电停充与周期充断控制正常 (**PR #16 已提交**) |
-| **4** | Type5 笔扫描子命令 `0x18` | `nt36536.h`（补丁 `0007`） | 对齐原厂 TDDI Type5 主动笔扫描命令 | 书写、压感、悬停与唤醒屏幕均正常 (**PR #17 已提交**) |
-| **5** | `ConnectDevice` + 回调链式 GATT + `hall` 帧 | `erhai-pen-connect` + systemd drop-in | 解决 `AD flags = 0x04` 漏检、满电吸附自动重连与隐私脱敏 | 自动配对/直连、吸附休眠同步与 UPower 电量正常 (**PR #39 已提交**) |
+| **4** | 动态 `pen_type`（1..6）sysfs 与恢复 | `nt36536.{c,h}`（补丁 `0007`） | 按固件切换 `0x7F` 扫描子命令并在恢复后保持不丢失 | `OnePlus Pencil`（`4D45.04`, Type 5 `0x18`）书写、压感与唤醒恢复正常 (**PR #17 已更新**) |
+| **5** | `ConnectDevice` + `18093046` + `hall` + `pen_type` | `erhai-pen-connect` + systemd 单元/迁移 | 解决 `AD flags = 0x04` 漏检、满电重连、`deb-systemd-helper`/systemd 迁移与笔型同步 | 自动配对/直连、升级迁移与 `pen_type=5` 同步已在 Arch 与 Ubuntu RAM 实测正常 (**PR #39 已更新**) |
 | **6** | 笔身侧键重映射 | `90-erhai-pencil-button.hwdb` | 消除侧键误触发触控板开关，且在默认 XKB 下可绑定 | 侧键稳定映射 `KEY_F18` / `XF86Launch9`，无误触且可绑定 (**PR #40 已提交**) |
