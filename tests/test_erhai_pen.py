@@ -881,6 +881,41 @@ class PenConnectTests(unittest.TestCase):
             cancel_calls = [c.args for c in bus.call.call_args_list if c.args[3] == 'CancelPairing']
             self.assertEqual(len(cancel_calls), 1)
 
+            # Undocking while ConnectDevice-initiated Pair is active (Connected=True, Paired=False)
+            # must also cancel pairing instead of wiping dev_path and orphaning self.pairing.
+            bus.call.reset_mock()
+            pen.present = 1
+            pen.coil_address = mac
+            pen.address = ''
+            pen.dev_path = dev_path
+            pen.connected = True
+            pen.pairing = dev_path
+            pen.pending = Mock()
+            pen.deadline = 43
+            (dev / 'present').write_text('0\n')
+            (dev / 'pen_address').write_text('000000000000\n')
+            bus.call_sync.return_value = pack_objects({
+                '/org/bluez/hci0': {self.mod.ADAPTER: {'Powered': True}},
+                dev_path: {
+                    self.mod.DEVICE: {
+                        'Adapter': '/org/bluez/hci0',
+                        'Address': mac,
+                        'Paired': False,
+                        'Connected': True,
+                    },
+                },
+            })
+            with patch.object(self.mod.GLib, 'source_remove') as src_rm:
+                pen.refresh()
+            src_rm.assert_called_with(43)
+            self.assertEqual(pen.pairing, '')
+            self.assertIsNone(pen.pending)
+            self.assertEqual(pen.deadline, 0)
+            self.assertEqual(
+                len([c.args for c in bus.call.call_args_list if c.args[3] == 'CancelPairing']),
+                1,
+            )
+
             # InProgress on Pair and Connect keeps 35s deadline intact and schedules a 2s retry timer.
             pen.deadline = 0
             for method in ('Pair', 'Connect'):
@@ -999,6 +1034,78 @@ class PenConnectTests(unittest.TestCase):
             pen.refresh()
             self.assertEqual(pen.dev_path, new_path)
             self.assertEqual(pen.address, new_mac)
+
+    def test_stale_bond_empty_gatt_while_docked_removes_device_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            pen, dev, state, bus = self.make_pen(Path(d))
+            mac = 'A1:B2:C3:D4:E5:F6'
+            dev_path = '/org/bluez/hci0/dev_A1_B2_C3_D4_E5_F6'
+            self.mod.save_address(mac, state)
+            pen.address = mac
+            objects = {
+                '/org/bluez/hci0': {self.mod.ADAPTER: {'Powered': True}},
+                dev_path: {
+                    self.mod.DEVICE: {
+                        'Adapter': '/org/bluez/hci0',
+                        'Address': mac,
+                        'Paired': True,
+                        'Trusted': True,
+                        'Connected': True,
+                        'ServicesResolved': True,
+                    },
+                },
+            }
+            bus.call_sync.return_value = pack_objects(objects)
+
+            # While undocked (no coil_address), missing GATT chars must not retry or RemoveDevice.
+            (dev / 'present').write_text('0\n')
+            (dev / 'pen_address').write_text('000000000000\n')
+            pen.refresh()
+            self.assertEqual(pen.gatt_retries, 0)
+            self.assertEqual(pen.gatt_retry_id, 0)
+            self.assertFalse(pen.stale_bond_removed)
+            bus.call.assert_not_called()
+
+            # Once docked with coil_address present and zero GATT chars (e.g. PIN or Key Missing),
+            # wait 2x 300ms checks, then call RemoveDevice once and do not cancel it mid-flight.
+            (dev / 'present').write_text('1\n')
+            (dev / 'pen_address').write_text('A1B2C3D4E5F6\n')
+            with patch.object(self.mod.GLib, 'timeout_add', side_effect=[71, 72]) as to_add:
+                pen.refresh()
+                self.assertEqual(pen.gatt_retries, 1)
+                self.assertEqual(pen.gatt_retry_id, 71)
+                pen.gatt_retry_id = 0
+                pen.refresh()
+                self.assertEqual(pen.gatt_retries, 2)
+                self.assertEqual(pen.gatt_retry_id, 72)
+            self.assertEqual(to_add.call_count, 2)
+            bus.call.assert_not_called()
+
+            pen.gatt_retry_id = 0
+            with patch.object(self.mod.GLib, 'timeout_add_seconds', return_value=73), \
+                 self.assertLogs('erhai-pen-connect', level='WARNING') as logs:
+                pen.refresh()
+            self.assertIn('removing stale bond', logs.output[0])
+            self.assertTrue(pen.stale_bond_removed)
+            self.assertIsNotNone(pen.pending)
+            _, path, iface, method, args, *_ = bus.call.call_args.args
+            self.assertEqual((path, iface, method), ('/org/bluez/hci0', self.mod.ADAPTER, 'RemoveDevice'))
+            self.assertEqual(args.unpack(), (dev_path,))
+
+            # Incidental refresh() while RemoveDevice is in-flight keeps pending intact and does not repeat.
+            bus.call.reset_mock()
+            pending_tok = pen.pending
+            with patch.object(self.mod.GLib, 'source_remove') as src_rm:
+                pen.refresh()
+            src_rm.assert_not_called()
+            self.assertIs(pen.pending, pending_tok)
+            bus.call.assert_not_called()
+
+            # Even after pending completes before InterfacesRemoved arrives, do not RemoveDevice twice.
+            pen.pending = None
+            pen.deadline = 0
+            pen.refresh()
+            bus.call.assert_not_called()
 
 
 if __name__ == '__main__':

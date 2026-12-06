@@ -37,11 +37,12 @@ PENCIL_NAME_PREFIXES = (
 MIN_PEN_TYPE = 1
 MAX_PEN_TYPE = 6
 # Match com.oplus.ipemanager (btadsorb.ble.k0): retry transient GATT init
-# failures up to 2 times after a 300 ms delay before giving up for this link.
+# failures up to 2 times after a 300 ms delay; also reused empirically as a
+# 2 x 300 ms BlueZ ServicesResolved settle window before RemoveDevice.
 MAX_GATT_RETRIES = 2
 GATT_RETRY_DELAY_MS = 300
-# Bound BlueZ ConnectDevice/Pair/Connect retries inside a 35 s link window;
-# pause 2 s after InProgress so transient controller work can settle.
+# Inherited 35 s BlueZ link deadline (>25 s D-Bus call timeout) and empirical
+# 2 s bounded backoff when BlueZ rejects an overlapping call with InProgress.
 LINK_DEADLINE_S = 35
 INPROGRESS_RETRY_S = 2
 
@@ -216,6 +217,7 @@ class Pen:
         self.retry_id = 0
         self.exhausted = False
         self.already_exists_retried = False
+        self.stale_bond_removed = False
 
         self.present = None
         self.coil_address = ''
@@ -260,6 +262,7 @@ class Pen:
         self.owner = owner
         self.exhausted = False
         self.already_exists_retried = False
+        self.stale_bond_removed = False
         self.queue()
 
     def vanished(self, bus, name):
@@ -544,7 +547,7 @@ class Pen:
 
     def ensure_gatt(self, objects):
         if not self.dev_path or not self.connected or not self.services_resolved:
-            return
+            return False
         prefix = self.dev_path + '/'
         found = {}
         for path, obj in objects.items():
@@ -557,9 +560,18 @@ class Pen:
             found[uuid] = (path, tuple(ch.get('Flags', ())))
         self.chars = found
 
-        if UUID_INTERFACE_COM not in found:
-            return
+        if not found:
+            if self.coil_address and not self.stale_bond_removed:
+                if self.gatt_retries < MAX_GATT_RETRIES:
+                    self._fail_gatt()
+                    return False
+                return True
+            return False
 
+        if UUID_INTERFACE_COM not in found:
+            return False
+
+        self.stale_bond_removed = False
         if not self.gatt_initialized and self.gatt_retries <= MAX_GATT_RETRIES:
             self.gatt_initialized = True
             char_path, flags = found[UUID_INTERFACE_COM]
@@ -569,6 +581,7 @@ class Pen:
             self.enqueue_hall_state()
         elif self.gatt_initialized and self.last_hall_sent != self.is_docked():
             self.enqueue_hall_state()
+        return False
 
     def find_target_device(self, objects, adapter):
         if self.coil_address:
@@ -604,7 +617,9 @@ class Pen:
             if present == 1:
                 self.exhausted = False
                 self.already_exists_retried = False
-            elif not self.connected:
+                self.stale_bond_removed = False
+                self.gatt_retries = 0
+            elif not self.connected or self.pairing:
                 self.cancel()
 
         if coil_mac and coil_mac != self.coil_address:
@@ -613,8 +628,10 @@ class Pen:
             self.coil_address = coil_mac
             self.exhausted = False
             self.already_exists_retried = False
+            self.stale_bond_removed = False
+            self.gatt_retries = 0
         elif not coil_mac and self.coil_address:
-            if not self.connected:
+            if not self.connected or self.pairing:
                 self.cancel()
             self.coil_address = ''
 
@@ -646,6 +663,7 @@ class Pen:
             self.connected = bool(dev.get('Connected'))
             self.services_resolved = bool(dev.get('ServicesResolved'))
 
+            stale_bond = False
             if dev.get('Paired'):
                 mac = (dev.get('Address') or '').upper()
                 if re.fullmatch(r'([0-9A-F]{2}:){5}[0-9A-F]{2}', mac) and mac != self.address:
@@ -653,7 +671,7 @@ class Pen:
                     save_address(mac, self.state_path)
                     self._clear_pen_type_state()
                 if self.connected and self.services_resolved and not self.gatt_retry_id:
-                    self.ensure_gatt(objects)
+                    stale_bond = self.ensure_gatt(objects)
 
             idle_ready = not self.pending and not self.retry_id and not self.exhausted
             if not dev.get('Paired'):
@@ -666,6 +684,16 @@ class Pen:
             elif not self.connected:
                 if self.is_docked() and idle_ready:
                     self.action(path, DEVICE, 'Connect')
+            elif stale_bond:
+                if idle_ready:
+                    self.stale_bond_removed = True
+                    LOG.warning(
+                        'Connected stylus has no GATT characteristics while docked; '
+                        'removing stale bond to re-pair'
+                    )
+                    self.action(adapter, ADAPTER, 'RemoveDevice', GLib.Variant('(o)', (path,)))
+            elif self.stale_bond_removed and self.pending:
+                return False
             else:
                 self.cancel()
             return False
