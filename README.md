@@ -32,7 +32,7 @@
   - [BUILD.md](docs/BUILD.md)：完整构建流程与干净环境准备指南
   - [ARCHLINUX_KDE_ADAPTATION.md](docs/ARCHLINUX_KDE_ADAPTATION.md)：Arch Linux ARM + KDE Plasma 6 架构差异报告
   - [SESSION_FIXES_AND_PATCHES.md](docs/SESSION_FIXES_AND_PATCHES.md)：下游移植修复与内核补丁规范文档
-  - [STYLUS_ANALYSIS_AND_FIXES.md](docs/STYLUS_ANALYSIS_AND_FIXES.md)：一加手写笔 2（OnePlus Pencil 2）全链路分析与修复技术文档
+  - [STYLUS_ANALYSIS_AND_FIXES.md](docs/STYLUS_ANALYSIS_AND_FIXES.md)：一加智能手写笔（`OnePlus Pencil`，对应换皮 `OPPO Pencil 2`）全链路分析与修复技术文档
 - `initramfs/`：Arch 版 `init-ncm`（支持 `pacman -U` 注入 `erhai-debug.pkg.tar.zst`、临时会话最长 86400s）与 `root-fsck`
 - `packaging/`：Arch 设备软件包配置与构建元数据
   - `VERSION`：与上游 `v1.0.2` 对齐的发布版本号
@@ -41,16 +41,16 @@
   - `erhai-device-support/`：PowerDevil / KScreenLocker / KInfoCenter 配置、BlueZ/erhai-pen drop-in、`erhai-pen-connect`、侧键 hwdb、`erhai-bt/wifi`、桌面切换入口
   - `erhai-release-notifier/`：基于 `vercmp` 的版本检查与桌面通知
   - `install-scripts/`：各 Arch 软件包（含空过渡包 `erhai-display-power`）对应的 `.install` 生命周期钩子
-- `patches/kernel/`：仅保留面向 `kernel/linux` 的下游内核补丁（`0001`–`0004`，其余工具与用户空间适配均已直接合入本仓库）
+- `patches/kernel/`：仅保留面向 `kernel/linux` 的下游内核补丁（`0001`–`0007`，其余工具与用户空间适配均已直接合入本仓库）
 - `tools/`：输入准备（含 Rust 内核工具链）、内核/initramfs/启动镜像构建、Arch 打包、Mesa/Sensors/Iris-VAAPI 构建、Arch+KDE rootfs 装配、`ext2simg` 构建及设备安装脚本
 - `tests/`：离线单元测试套件
 
 ## 当前状态与边界
 
-- **已完成并实机验证（基于上游 `v1.0.2` + 下游 4 个内核补丁）**：
+- **已完成并实机验证（基于上游 `v1.0.2` + 下游 7 个内核补丁）**：
   - 完整的 Arch Linux ARM + KDE Plasma 6 构建、打包、initramfs/rootfs 装配与 256 GB / 512 GB 双系统分区安装流程；
   - KDE Plasma 6 Wayland + `/opt/piano/mesa-26.2.6`（`glvnd=enabled`）桌面环境，PowerDevil 原生电源键响应与 KWin DPMS 熄屏/亮屏；
   - 6 功放扬声器与麦克风驱动链路、竖屏声道旋转方位及 KDE 屏幕旋转联动；
-  - 一加手写笔 2（OnePlus Pencil 2）无线充电、停放唤醒、BLE/GATT 自动重连、电量轮询与侧键重映射；
+  - 一加智能手写笔（蓝牙名 `OnePlus Pencil`，海外未发售，对应换皮产品 `OPPO Pencil 2`）无线充电、停放唤醒、BLE/GATT 自动重连、`pen_type` 同步与侧键重映射（注：平板另支持一加智能手写笔 Pro / `OnePlus Stylo 2` / 换皮 `OPPO Pencil 2 Pro`，不同换皮型号与 Pro 笔尚未实机验证互通）；
   - 关机/重启 `hdmi-codec` 空指针保护，支持正常关机与重启。
 - **后续演进方向**：随上游 `onepluspad-2pro-mainline` / `linux-sm8750` 版本更新持续同步。

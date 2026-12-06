@@ -1,6 +1,8 @@
 # 一加平板 2 Pro（`erhai`）手写笔系统排查、修复与上游基线对比技术全景文档
 
-本文档系统性汇总针对 **一加平板 2 Pro（OnePlus Pad 2 Pro / 代号 `erhai` / 型号 OPD2413 / SM8750P 平台）** 在适配 **Arch Linux ARM + KDE Plasma 6** 环境下，针对 **一加手写笔 2（OnePlus Pencil 2 / Stylo 2）** 无线充电状态异常、EPT 周期故障、休眠功耗、BLE 发现与 GATT 握手、久置唤醒以及侧键键位冲突等全链路问题的深入技术分析、修复方案与真机实测结果。
+本文档系统性汇总针对 **一加平板 2 Pro（OnePlus Pad 2 Pro / 代号 `erhai` / 型号 OPD2413 / SM8750P 平台）** 在适配 **Arch Linux ARM + KDE Plasma 6** 环境下，针对实体测试笔 **一加智能手写笔（蓝牙名 `OnePlus Pencil`，海外未发售，对应换皮产品 `OPPO Pencil 2`，固件 `4D45.04`）** 无线充电状态异常、EPT 周期故障、休眠功耗、BLE 发现与 GATT 握手、久置唤醒以及侧键键位冲突等全链路问题的深入技术分析、修复方案与真机实测结果。
+
+> **型号与互通说明**：本平板除实测使用的 **一加智能手写笔（`OnePlus Pencil` / 换皮 `OPPO Pencil 2`）** 外，原厂另外支持 **一加智能手写笔 Pro（海外名 `OnePlus Stylo 2` / 换皮 `OPPO Pencil 2 Pro`）**。由于手头仅持有 `OnePlus Pencil`（`4D45.04`），一加智能手写笔 Pro（`OnePlus Stylo 2` / `OPPO Pencil 2 Pro`）与 `OPPO Pencil 2` 等换皮型号之间是否能够在当前 Linux 栈上互通使用，目前**尚未经实机验证**（相关换皮与面板模式背景可参考 [oppo-oneplus-hyperos-pencil-fix](https://github.com/AHin16/oppo-oneplus-hyperos-pencil-fix)）。
 
 文档以 **上游基线（`onepluspad-2pro-mainline` `v1.0.2` 与 `linux-sm8750` 提交 `e87020348141`）** 为基准，对比设备树、内核驱动与用户态服务的全部改造点。
 
@@ -13,7 +15,7 @@
 ```mermaid
 flowchart TD
     subgraph Hardware["硬件层 (Physical & Hardware)"]
-        Pen["OnePlus Pencil 2 (内置 MCU / IMU / 电池 / 笔尖 Tx)"]
+        Pen["一加智能手写笔 (OnePlus Pencil / 换皮 OPPO Pencil 2)"]
         Coil["磁吸无线充电线圈 (TX Coil)"]
         CPS8601["CPS8601 充电管理 MCU (I2C: 0x41)"]
         NT36536["Novatek NT36536 TDDI 触控芯片"]
@@ -118,6 +120,6 @@ flowchart TD
 | **1** | GPIO 172 DTS 上拉与原厂上电顺序 | `sm8750-erhai.dts`、`cps8601.c`（上游 `v1.0.2`） | 解决开漏中断被下拉锁死与部分机型 `chip id mismatch: 0x0` | 中断引脚电平正常，原厂上电与 `sleep_gpiod` 释放已并入上游 (**已合入 v1.0.2**) |
 | **2** | 唤醒 FSK `BIT(5)`、`7 V` 回落与 uevent | `cps8601.c`（补丁 `0003` / `0004`） | 避免 MCU 关断锁死，取笔后降压并保证每次吸附/脱离触发 uevent | 吸附充电、满电/取笔与 uevent 切换稳定 (**PR #16 已提交**) |
 | **3** | 16 位 `CHG_STATUS` EPT 与满电停充 | `cps8601.c`（补丁 `0005` / `0006`） | 正确读取高字节 EPT 故障位并在 `pen_soc >= 100` 抑制充电 | 满电停充与周期充断控制正常 (**PR #16 已提交**) |
-| **4** | 动态 `pen_type`（1..6）sysfs 与恢复 | `nt36536.{c,h}`（补丁 `0007`） | 按固件切换 `0x7F` 扫描子命令并在恢复后保持不丢失 | `OnePlus Pencil`（`4D45.04`, Type 5 `0x18`）书写、压感与唤醒恢复正常 (**PR #17 已更新**) |
+| **4** | 动态 `pen_type`（1..6）sysfs 与恢复 | `nt36536.{c,h}`（补丁 `0007`） | 按固件切换 `0x7F` 扫描子命令并在恢复后保持不丢失 | 一加智能手写笔（`OnePlus Pencil` / `4D45.04`, Type 5 `0x18`）书写、压感与唤醒恢复正常；Pro/换皮型号未实机验证 (**PR #17 已更新**) |
 | **5** | `ConnectDevice` + `18093046` + `hall` + `pen_type` | `erhai-pen-connect` + systemd 单元/迁移 | 解决 `AD flags = 0x04` 漏检、满电重连、`deb-systemd-helper`/systemd 迁移与笔型同步 | 自动配对/直连、升级迁移与 `pen_type=5` 同步已在 Arch 与 Ubuntu RAM 实测正常 (**PR #39 已更新**) |
 | **6** | 笔身侧键重映射 | `90-erhai-pencil-button.hwdb` | 消除侧键误触发触控板开关，且在默认 XKB 下可绑定 | 侧键稳定映射 `KEY_F18` / `XF86Launch9`，无误触且可绑定 (**PR #40 已提交**) |

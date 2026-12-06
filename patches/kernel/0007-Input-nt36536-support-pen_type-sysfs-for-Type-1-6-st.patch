@@ -1,4 +1,4 @@
-From 8b202fb1085b2c3aec75b7dd737dc8341f53b5b5 Mon Sep 17 00:00:00 2001
+From 16b3ab04d99c1ab0778dba6153f2f70145bc8465 Mon Sep 17 00:00:00 2001
 From: chinaozy <chinaozy@outlook.com>
 Date: Sat, 5 Dec 2026 00:12:34 +0800
 Subject: [PATCH] Input: nt36536 - support pen_type sysfs for Type 1-6 stylus
@@ -10,9 +10,9 @@ extended host command 0x7F. In stock oplus_bsp_tp_nt36536_noflash.ko
 stylus protocol type:
   type 1 -> 0x10
   type 2 -> 0x12
-  type 3 -> 0x13 (OnePlus Pencil Pro / Stylo 2 QF)
-  type 4 -> 0x15 (OnePlus Pencil Pro / Stylo 2 XW)
-  type 5 -> 0x18 (OnePlus Pencil)
+  type 3 -> 0x13 (OnePlus Pencil Pro / OnePlus Stylo 2 / OPPO Pencil 2 Pro, QF)
+  type 4 -> 0x15 (OnePlus Pencil Pro / OnePlus Stylo 2 / OPPO Pencil 2 Pro, XW)
+  type 5 -> 0x18 (OnePlus Pencil / OPPO Pencil 2)
   type 6 -> 0x19
 
 Because 0x10 is hardcoded, styluses requiring Types 2-6 do not receive the

@@ -142,6 +142,9 @@ def pen_type_for_fw_version(fw_version):
     """Map a stylus firmware string to nt36536 pen_type (1..6), or None if empty."""
     if not fw_version:
         return None
+    # Firmware prefix -> nt36536 pen_type mapping (com.oplus.ipemanager btadsorb.util.w):
+    # 4D45.04 = OnePlus Pencil (CN) / OPPO Pencil 2 (Type 5);
+    # 4D45.03 / 5357.01 = OnePlus Pencil Pro / OnePlus Stylo 2 / OPPO Pencil 2 Pro (Types 3/4).
     for prefix, pen_type in (
         ('4D45.03', 3),
         ('4D45.04', 5),

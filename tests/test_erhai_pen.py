@@ -634,7 +634,8 @@ class PenConnectTests(unittest.TestCase):
             self.assertEqual(touch_sysfs.read_text(), '5\n')
             self.assertEqual(pen.pen_type_path.read_text(), '5\n')
 
-            # Switching to a OnePlus Pencil Pro (Type 3) updates pen_type cleanly.
+            # Switching to a OnePlus Pencil Pro / OnePlus Stylo 2 / OPPO Pencil 2 Pro (Type 3)
+            # updates pen_type cleanly.
             evt3 = GLib.Variant('(sa{sv}as)', (
                 self.mod.GATT_CHAR,
                 {'Value': GLib.Variant('ay', bytes.fromhex('2c0601054d45030012'))},
